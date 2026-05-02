@@ -46,7 +46,11 @@ const campaignCreateSchema = z.object({
     goal: optionalString,
     tone: optionalString,
     summary: optionalString,
-    steps: z.array(stepSchema).min(3).max(60)
+    steps: z.array(stepSchema).min(3).max(60),
+    branches: z.object({
+      interested: z.array(stepSchema).max(20).optional(),
+      declined: z.array(stepSchema).max(20).optional()
+    }).optional()
   }).optional(),
   leads: z.array(leadInputSchema).min(1, "Add at least one lead before launching")
 });

@@ -13,6 +13,7 @@ const { applyVariant } = require("./src/variants");
 const { computeLeadScore, rescoreAll } = require("./src/scoring");
 const { emitEvent } = require("./src/outbox");
 const { validate, schemas } = require("./src/schemas");
+const { enqueueBranch } = require("./src/branching");
 
 const PORT = Number(process.env.PORT || 4177);
 const ROOT = __dirname;
@@ -540,6 +541,18 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
     }
   }
 
+  // Conditional branching: queue the campaign-defined branch for this intent.
+  // Only fires for interested/declined; opt_out always suppresses, unknown waits for human.
+  let branchEnqueued = 0;
+  if (lead && (classification.intent === "interested" || classification.intent === "declined")) {
+    const branchResult = enqueueBranch(db, lead, classification.intent);
+    branchEnqueued = branchResult.enqueued;
+    if (branchEnqueued > 0) {
+      // Override the "paused for human" stage if the branch is taking over.
+      lead.nextAction = `Branch '${branchResult.branchName}' running (${branchEnqueued} touches)`;
+    }
+  }
+
   // Re-score the lead from updated activity log.
   if (lead) lead.score = computeLeadScore(lead, db.activities);
 
@@ -559,7 +572,7 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
     }).catch(() => {});
   }
 
-  return { classification, pausedCount };
+  return { classification, pausedCount, branchEnqueued };
 }
 
 function verifyRetellSignature(req, rawBuf) {
