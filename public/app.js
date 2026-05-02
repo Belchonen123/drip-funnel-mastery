@@ -965,39 +965,11 @@ function renderCrm(db) {
   bindActivityClicks();
 }
 
+// Backwards-compat shim. The legacy dashboard renderer wrote cards into
+// the now-hidden #crmLeads sink, which broke the PR #31 leads table.
+// Delegate to the live renderCrm so callers don't have to change.
 function renderCrmDashboard(db) {
-  const leads = Array.isArray(db.leads) ? db.leads : [];
-  const activities = Array.isArray(db.activities) ? db.activities : [];
-  $("#crmLeads").innerHTML = leads.length ? leads.map((lead) => `
-    <article class="crm-card${lead.optedOut ? " is-optedout" : ""}" data-lead-id="${escapeHtml(lead.id)}" tabindex="0" title="Edit lead">
-      <div class="crm-card-head">
-        <h3>${escapeHtml(lead.name || "Unnamed lead")}</h3>
-        <span class="stage-pill">${escapeHtml(lead.stage || "New")}</span>
-      </div>
-      <p>${escapeHtml(lead.company || "No company")} / ${escapeHtml(lead.email || "No email")} / ${escapeHtml(lead.phone || "No phone")}</p>
-      <div class="metric-row">
-        <span>Score ${escapeHtml(lead.score || 0)}</span>
-        <span>${escapeHtml(lead.nextAction || "No next action")}</span>
-        ${lead.owner ? `<span>${escapeHtml(lead.owner)}</span>` : ""}
-        ${lead.source ? `<span>${escapeHtml(lead.source)}</span>` : ""}
-      </div>
-      ${leadBadges(lead)}
-      ${Array.isArray(lead.tags) && lead.tags.length ? `<div class="metric-row">${lead.tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div>` : ""}
-      ${lead.notes ? `<p>${escapeHtml(lead.notes)}</p>` : ""}
-    </article>
-  `).join("") : `
-    <div class="empty-state compact-empty">
-      <strong>No CRM leads yet</strong>
-      <span>Import leads or launch a drip to populate the pipeline.</span>
-    </div>
-  `;
-  bindLeadClicks();
-  loadAnalytics();
-
-  $("#activityFeed").innerHTML = activities.length
-    ? activities.slice(0, 40).map(activityMarkup).join("")
-    : `<div class="empty-state compact-empty"><strong>No activity yet</strong><span>Provider events, replies, and queued touches will appear here.</span></div>`;
-  bindActivityClicks();
+  return renderCrm(db);
 }
 
 function bindLeadClicks() {
