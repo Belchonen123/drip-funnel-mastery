@@ -20,7 +20,7 @@
 //     summary: "free-text one-liner of what was learned"
 //   }
 
-const { httpJson } = require("./providerClients");
+const { askClaudeJson } = require("./claudeJson");
 
 const EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i;
 // US-friendly: international "+1 (555) 123-4567", "555-123-4567",
@@ -100,25 +100,8 @@ async function aiExtract(text, { lead, history } = {}) {
     `New inbound message:\n${String(text || "").slice(0, 3000)}`
   ].filter(Boolean).join("\n");
 
-  const result = await httpJson("https://api.anthropic.com/v1/messages", {
-    headers: {
-      "x-api-key": process.env.ANTHROPIC_API_KEY,
-      "anthropic-version": "2023-06-01"
-    },
-    body: {
-      model: process.env.ANTHROPIC_MODEL || "claude-sonnet-4-5",
-      max_tokens: 600,
-      temperature: 0,
-      messages: [{ role: "user", content: prompt }]
-    },
-    timeoutMs: 12000
-  });
-  if (!result.ok) return { fields: {}, lists: {}, summary: "" };
-  const raw = (result.json.content || []).map((p) => p.text || "").join("").trim();
-  const match = raw.match(/\{[\s\S]*\}/);
-  if (!match) return { fields: {}, lists: {}, summary: "" };
-  let parsed;
-  try { parsed = JSON.parse(match[0]); } catch { return { fields: {}, lists: {}, summary: "" }; }
+  const parsed = await askClaudeJson(prompt, { maxTokens: 600, temperature: 0, timeoutMs: 12000 });
+  if (!parsed) return { fields: {}, lists: {}, summary: "" };
 
   const fields = {};
   for (const k of ["email", "phone", "company", "title", "timezone", "bestTime", "decisionTimeline", "budget", "location"]) {

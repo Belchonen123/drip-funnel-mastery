@@ -1,24 +1,8 @@
-const { httpJson } = require("./providerClients");
-
-const ANTHROPIC_MODEL_DEFAULT = "claude-sonnet-4-5";
+const { askClaudeJson } = require("./claudeJson");
 
 function clean(value, fallback) {
   const text = String(value || "").trim();
   return text || fallback;
-}
-
-function anthropicModel() {
-  return process.env.ANTHROPIC_MODEL || ANTHROPIC_MODEL_DEFAULT;
-}
-
-function callAnthropic(payload) {
-  return httpJson("https://api.anthropic.com/v1/messages", {
-    headers: {
-      "x-api-key": process.env.ANTHROPIC_API_KEY,
-      "anthropic-version": "2023-06-01"
-    },
-    body: payload
-  });
 }
 
 function inferTone(description) {
@@ -73,10 +57,6 @@ function normalizeAiCampaign(candidate, fallback) {
   };
 }
 
-function parseClaudeText(result) {
-  return (result.json.content || []).map((part) => part.text || "").join("\n").trim();
-}
-
 function tryJson(text) {
   const match = String(text || "").match(/\{[\s\S]*\}/);
   if (!match) return null;
@@ -107,24 +87,10 @@ async function buildWithClaude(description, audience, offer, fallback) {
     `Offer: ${clean(offer, "strategy call")}`
   ].join("\n");
 
-  async function callClaude(temperature) {
-    return callAnthropic({
-      model: anthropicModel(),
-      max_tokens: 2600,
-      temperature,
-      messages: [{ role: "user", content: prompt }]
-    });
-  }
-
-  const result = await callClaude(0.7);
-
-  if (!result.ok) return { ...fallback, generatedBy: "rules", aiError: JSON.stringify(result.json) };
-  let parsed = tryJson(parseClaudeText(result));
-  if (!parsed) {
-    const retry = await callClaude(0.2);
-    if (!retry.ok) return { ...fallback, generatedBy: "rules", aiError: JSON.stringify(retry.json) };
-    parsed = tryJson(parseClaudeText(retry));
-  }
+  // Assistant-turn prefill makes the temperature-0.2 retry unnecessary - the
+  // model returns parseable JSON on the first try. Falls back to deterministic
+  // rules on any AI failure (network, key missing, model returns junk).
+  const parsed = await askClaudeJson(prompt, { maxTokens: 2600, temperature: 0.7 });
   if (!parsed) return { ...fallback, generatedBy: "rules", aiError: "Claude returned no JSON object." };
   return normalizeAiCampaign(parsed, fallback);
 }
@@ -154,19 +120,7 @@ async function rewriteActivityWithClaude({ channel, title, body, campaign, lead 
     `Lead context: ${lead ? `${lead.name || "Lead"} at ${lead.company || "Company"}` : "Generic lead"}`
   ].join("\n");
 
-  const result = await callAnthropic({
-    model: anthropicModel(),
-    max_tokens: 1600,
-    temperature: 0.75,
-    messages: [{ role: "user", content: prompt }]
-  });
-
-  if (!result.ok) {
-    const error = new Error(JSON.stringify(result.json));
-    error.statusCode = 502;
-    throw error;
-  }
-  const parsed = tryJson(parseClaudeText(result));
+  const parsed = await askClaudeJson(prompt, { maxTokens: 1600, temperature: 0.75 });
   if (!parsed) {
     const error = new Error("Claude did not return editable JSON.");
     error.statusCode = 502;
@@ -214,27 +168,7 @@ async function generateStepWithClaude({ channel, instruction, campaign }) {
     `Offer: ${campaign && campaign.offer ? campaign.offer : ""}`
   ].join("\n");
 
-  async function callClaude(temperature) {
-    return callAnthropic({
-      model: anthropicModel(),
-      max_tokens: 1200,
-      temperature,
-      messages: [{ role: "user", content: prompt }]
-    });
-  }
-
-  const result = await callClaude(0.7);
-
-  if (!result.ok) {
-    const error = new Error(JSON.stringify(result.json));
-    error.statusCode = 502;
-    throw error;
-  }
-  let parsed = tryJson(parseClaudeText(result));
-  if (!parsed) {
-    const retry = await callClaude(0.2);
-    parsed = tryJson(parseClaudeText(retry));
-  }
+  const parsed = await askClaudeJson(prompt, { maxTokens: 1200, temperature: 0.7 });
   if (!parsed) {
     const error = new Error("Claude did not return JSON for the step.");
     error.statusCode = 502;

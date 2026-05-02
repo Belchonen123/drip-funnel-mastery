@@ -10,7 +10,7 @@
 // - Per-lead turn cap (AI_MAX_TURNS_PER_LEAD, default 4) prevents loops.
 // - Disabled unless AI_AUTORESPONDER=1 AND ANTHROPIC_API_KEY is set.
 
-const { httpJson } = require("./providerClients");
+const { askClaudeJson } = require("./claudeJson");
 
 const DEFAULT_MAX_TURNS = 4;
 
@@ -76,26 +76,8 @@ async function askClaude({ lead, campaign, replyText, history }) {
     `New inbound message: ${String(replyText || "").slice(0, 500)}`
   ].join("\n");
 
-  const result = await httpJson("https://api.anthropic.com/v1/messages", {
-    headers: {
-      "x-api-key": process.env.ANTHROPIC_API_KEY,
-      "anthropic-version": "2023-06-01"
-    },
-    body: {
-      model: process.env.ANTHROPIC_MODEL || "claude-sonnet-4-5",
-      max_tokens: 400,
-      temperature: 0.4,
-      messages: [{ role: "user", content: prompt }]
-    },
-    timeoutMs: 15000
-  });
-
-  if (!result.ok) return { action: "handoff", reason: `claude error: ${result.statusCode}` };
-  const text = (result.json.content || []).map((p) => p.text || "").join("").trim();
-  const match = text.match(/\{[\s\S]*\}/);
-  if (!match) return { action: "handoff", reason: "no JSON" };
-  let parsed;
-  try { parsed = JSON.parse(match[0]); } catch { return { action: "handoff", reason: "bad JSON" }; }
+  const parsed = await askClaudeJson(prompt, { maxTokens: 400, temperature: 0.4, timeoutMs: 15000 });
+  if (!parsed) return { action: "handoff", reason: "claude unavailable or returned no JSON" };
   const action = ["send", "handoff", "stay_silent"].includes(parsed.action) ? parsed.action : "handoff";
   const message = String(parsed.message || "").trim().slice(0, 600);
   const reason = String(parsed.reason || "").slice(0, 240);

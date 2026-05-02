@@ -29,6 +29,7 @@ const { scheduleCallbackFromExtraction } = require("./src/callbackScheduler");
 const sendTimeOptimizer = require("./src/sendTimeOptimizer");
 const autoPause = require("./src/autoPause");
 const { withDbLock } = require("./src/dbLock");
+const router = require("./src/router");
 const { generateFromUrl } = require("./src/urlCampaignGenerator");
 const leadDedupe = require("./src/leadDedupe");
 const replyAttribution = require("./src/replyAttribution");
@@ -319,25 +320,55 @@ function convexActivity(activity) {
   };
 }
 
+// Cheap content fingerprint per record. Comparing fingerprints lets us push
+// only records that changed since the last sync instead of full-table
+// upserts on every save.
+function fingerprint(obj) {
+  // Skip volatile fields that change without semantic value: lastSyncAt etc.
+  const json = JSON.stringify(obj, (key, value) => {
+    if (key === "lastSyncAt") return undefined;
+    return value;
+  });
+  return crypto.createHash("sha1").update(json).digest("hex");
+}
+
 async function syncDbToConvex(db) {
   const convex = await getConvex();
   if (!convex) return { enabled: false, leads: 0, campaigns: 0, activities: 0 };
-  let leads = 0;
-  let campaigns = 0;
-  let activities = 0;
+
+  // Persisted on the db so we survive restarts. Without this we'd resync
+  // everything on every restart.
+  if (!db.lastSyncedHashes || typeof db.lastSyncedHashes !== "object") {
+    db.lastSyncedHashes = { leads: {}, campaigns: {}, activities: {} };
+  }
+  const seen = { leads: 0, campaigns: 0, activities: 0 };
+  const skipped = { leads: 0, campaigns: 0, activities: 0 };
+
   for (const lead of db.leads || []) {
-    await convex.client.mutation(convex.api.crm.upsertLead, convexLead(lead));
-    leads += 1;
+    const mapped = convexLead(lead);
+    const hash = fingerprint(mapped);
+    if (db.lastSyncedHashes.leads[lead.id] === hash) { skipped.leads += 1; continue; }
+    await convex.client.mutation(convex.api.crm.upsertLead, mapped);
+    db.lastSyncedHashes.leads[lead.id] = hash;
+    seen.leads += 1;
   }
   for (const campaign of db.campaigns || []) {
-    await convex.client.mutation(convex.api.crm.upsertCampaign, convexCampaign(campaign));
-    campaigns += 1;
+    const mapped = convexCampaign(campaign);
+    const hash = fingerprint(mapped);
+    if (db.lastSyncedHashes.campaigns[campaign.id] === hash) { skipped.campaigns += 1; continue; }
+    await convex.client.mutation(convex.api.crm.upsertCampaign, mapped);
+    db.lastSyncedHashes.campaigns[campaign.id] = hash;
+    seen.campaigns += 1;
   }
   for (const activity of db.activities || []) {
-    await convex.client.mutation(convex.api.crm.upsertActivity, convexActivity(activity));
-    activities += 1;
+    const mapped = convexActivity(activity);
+    const hash = fingerprint(mapped);
+    if (db.lastSyncedHashes.activities[activity.id] === hash) { skipped.activities += 1; continue; }
+    await convex.client.mutation(convex.api.crm.upsertActivity, mapped);
+    db.lastSyncedHashes.activities[activity.id] = hash;
+    seen.activities += 1;
   }
-  return { enabled: true, leads, campaigns, activities };
+  return { enabled: true, leads: seen.leads, campaigns: seen.campaigns, activities: seen.activities, skipped };
 }
 
 async function getConvexCounts() {
@@ -353,15 +384,22 @@ async function writeDbAndSync(db) {
     await syncDbToConvex(db);
     return;
   }
-  await writeDb(db);
+  // Stamp the sync attempt timestamp BEFORE the write so we don't have to
+  // write the file twice (the previous version did write -> sync -> write).
+  // syncDbToConvex mutates db.lastSyncedHashes in place; we'll capture the
+  // result and store a single durable record before persisting.
+  const startedAt = new Date().toISOString();
+  let syncOutcome = null;
+  let syncError = null;
   try {
-    db.lastConvexSync = await syncDbToConvex(db);
-    db.lastConvexSync.syncedAt = new Date().toISOString();
-    await writeDb(db);
+    syncOutcome = await syncDbToConvex(db);
   } catch (error) {
-    db.lastConvexSync = { enabled: true, error: error.message, syncedAt: new Date().toISOString() };
-    await writeDb(db);
+    syncError = error;
   }
+  db.lastConvexSync = syncError
+    ? { enabled: true, error: syncError.message, syncedAt: startedAt }
+    : { ...syncOutcome, syncedAt: startedAt };
+  await writeDb(db);
 }
 
 function id(prefix) {
@@ -1338,6 +1376,10 @@ async function importCsvLeads(csvText) {
 }
 
 async function handleApi(req, res, url) {
+  // Try the new route table first (forward-compatible: new endpoints
+  // register through router.register and skip the if-chain entirely).
+  if (await router.dispatch(req, res, url)) return;
+
   if (req.method === "GET" && url.pathname === "/api/events") {
     return sse.attach(res, req);
   }
@@ -1975,6 +2017,14 @@ async function handler(req, res) {
     json(res, error.statusCode || 500, { error: error.message || "Server error" });
   }
 }
+
+// Diagnostic endpoint listing what's registered with the new router.
+// Migration target: every endpoint moves out of handleApi's if-chain into
+// register() calls here. This endpoint also makes "did the new route work?"
+// trivially testable.
+router.register("GET", "/api/_routes", async (_req, res) => {
+  json(res, 200, router.listRoutes());
+});
 
 // Vercel (@vercel/node) expects a request handler export.
 module.exports = handler;

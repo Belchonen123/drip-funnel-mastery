@@ -9,7 +9,7 @@
 // Disabled unless AI_LEAD_SCORING=1 AND ANTHROPIC_API_KEY is set.
 // Failures are swallowed; the numeric score is the source of truth.
 
-const { httpJson } = require("./providerClients");
+const { askClaudeJson } = require("./claudeJson");
 
 const STAGES = ["cold", "warming", "hot", "ready", "cooling"];
 const INTENTS = ["explore", "evaluate", "negotiate", "stalled", "unknown"];
@@ -67,25 +67,8 @@ async function scoreLeadWithAi(lead, activities) {
     history
   ].join("\n");
 
-  const result = await httpJson("https://api.anthropic.com/v1/messages", {
-    headers: {
-      "x-api-key": process.env.ANTHROPIC_API_KEY,
-      "anthropic-version": "2023-06-01"
-    },
-    body: {
-      model: process.env.ANTHROPIC_MODEL || "claude-sonnet-4-5",
-      max_tokens: 200,
-      temperature: 0,
-      messages: [{ role: "user", content: prompt }]
-    },
-    timeoutMs: 12000
-  });
-  if (!result.ok) return null;
-  const text = (result.json.content || []).map((p) => p.text || "").join("").trim();
-  const match = text.match(/\{[\s\S]*\}/);
-  if (!match) return null;
-  let parsed;
-  try { parsed = JSON.parse(match[0]); } catch { return null; }
+  const parsed = await askClaudeJson(prompt, { maxTokens: 200, temperature: 0, timeoutMs: 12000 });
+  if (!parsed) return null;
 
   const aiStage = STAGES.includes(parsed.aiStage) ? parsed.aiStage : "warming";
   const aiIntent = INTENTS.includes(parsed.aiIntent) ? parsed.aiIntent : "unknown";

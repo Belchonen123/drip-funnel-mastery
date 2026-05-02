@@ -84,13 +84,21 @@ function blocked(channel, provider, missing) {
 
 const calendar = require("./integrations/calendar");
 
+// Single-pass placeholder render. The previous chained `.replaceAll()`
+// was injectable: if a lead's name contained `{{booking.url}}`, the next
+// pass would expand it. Single regex pass with a value-lookup function
+// closes that and is faster than 4 string scans.
 function render(template, context) {
   const bookingUrl = calendar.bookingUrlFor(context.campaign);
-  return String(template || "")
-    .replaceAll("{{lead.name}}", context.lead.name)
-    .replaceAll("{{lead.company}}", context.lead.company)
-    .replaceAll("{{campaign.name}}", context.campaign.name)
-    .replaceAll("{{booking.url}}", bookingUrl);
+  const values = {
+    "lead.name": String((context.lead && context.lead.name) || ""),
+    "lead.company": String((context.lead && context.lead.company) || ""),
+    "campaign.name": String((context.campaign && context.campaign.name) || ""),
+    "booking.url": String(bookingUrl || "")
+  };
+  return String(template || "").replace(/\{\{\s*([\w.]+)\s*\}\}/g, (match, key) => (
+    Object.prototype.hasOwnProperty.call(values, key) ? values[key] : match
+  ));
 }
 
 function extractSubject(message, fallback) {
@@ -402,4 +410,4 @@ async function listRetellAgents() {
   };
 }
 
-module.exports = { ENV_KEYS, sendEmail, sendSms, startAiCall, getAiCall, listRetellAgents, listRetellPhoneNumbers, providerStatus, httpJson, updateRetellAgentPrompt };
+module.exports = { ENV_KEYS, sendEmail, sendSms, startAiCall, getAiCall, listRetellAgents, listRetellPhoneNumbers, providerStatus, httpJson, updateRetellAgentPrompt, render };

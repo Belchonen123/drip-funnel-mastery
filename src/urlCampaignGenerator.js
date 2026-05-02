@@ -9,7 +9,7 @@
 //
 // Disabled unless ANTHROPIC_API_KEY is set (the only true requirement).
 
-const { httpJson } = require("./providerClients");
+const { askClaudeJson } = require("./claudeJson");
 const { htmlToText } = require("./emailParse");
 const { validate, schemas } = require("./schemas");
 
@@ -96,37 +96,9 @@ async function askClaudeForCampaign({ url, pageText, audienceHint, offerHint }) 
     pageText
   ].filter(Boolean).join("\n");
 
-  const result = await httpJson("https://api.anthropic.com/v1/messages", {
-    headers: {
-      "x-api-key": process.env.ANTHROPIC_API_KEY,
-      "anthropic-version": "2023-06-01"
-    },
-    body: {
-      model: process.env.ANTHROPIC_MODEL || "claude-sonnet-4-5",
-      max_tokens: 4000,
-      temperature: 0.4,
-      messages: [{ role: "user", content: prompt }]
-    },
-    timeoutMs: 45000
-  });
-  if (!result.ok) {
-    const err = new Error(`Claude error: ${result.statusCode}`);
-    // @ts-ignore
-    err.statusCode = 502;
-    throw err;
-  }
-  const text = (result.json.content || []).map((p) => p.text || "").join("").trim();
-  const match = text.match(/\{[\s\S]*\}/);
-  if (!match) {
-    const err = new Error("Claude returned no JSON object");
-    // @ts-ignore
-    err.statusCode = 502;
-    throw err;
-  }
-  let parsed;
-  try { parsed = JSON.parse(match[0]); }
-  catch {
-    const err = new Error("Claude returned invalid JSON");
+  const parsed = await askClaudeJson(prompt, { maxTokens: 4000, temperature: 0.4, timeoutMs: 45000 });
+  if (!parsed) {
+    const err = new Error("Claude returned no parseable JSON for this URL");
     // @ts-ignore
     err.statusCode = 502;
     throw err;
