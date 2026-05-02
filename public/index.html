@@ -8,13 +8,22 @@
   </head>
   <body>
     <main class="shell">
-      <header class="topbar">
-        <div>
+      <header class="topbar command-header">
+        <div class="command-copy">
           <p class="eyebrow">Omni-channel CRM engine</p>
           <h1>Drip Funnel Mastery</h1>
-          <p class="top-subhead">Describe it once. Generate the touch map. Launch calls, SMS, and email. CRM tracks every move.</p>
+          <p class="top-subhead">Build, launch, and monitor coordinated call, SMS, and email drips from one operator console.</p>
+          <div class="workflow-rail" aria-label="Campaign workflow">
+            <span>Draft</span>
+            <span>Review</span>
+            <span>Launch</span>
+            <span>Monitor</span>
+          </div>
         </div>
-        <div class="status-strip" id="providerStatus"></div>
+        <div class="command-status">
+          <p class="eyebrow">Live channels</p>
+          <div class="status-strip" id="providerStatus"></div>
+        </div>
       </header>
 
       <form class="panel setup-panel setup-top is-collapsed" id="settingsForm">
@@ -88,72 +97,76 @@
 
       <section class="workspace">
         <form class="builder" id="campaignForm">
-          <div class="section-title">
-            <div>
-              <p class="eyebrow">Campaign brief</p>
-              <h2>Describe the campaign once</h2>
+          <div class="builder-section">
+            <div class="section-title">
+              <div>
+                <p class="eyebrow">Step 1</p>
+                <h2>Campaign brief</h2>
+              </div>
             </div>
-          </div>
 
-          <label>
-            Campaign direction
-            <textarea id="description" rows="6" placeholder="Example: Reactivate old home-care leads with a warm but urgent offer to book a care plan consultation this week."></textarea>
-          </label>
-
-          <div class="field-grid">
             <label>
-              Audience
-              <input id="audience" placeholder="Home-care agency owners">
+              Campaign direction
+              <textarea id="description" rows="6" placeholder="Example: Reactivate old home-care leads with a warm but urgent offer to book a care plan consultation this week."></textarea>
             </label>
+
+            <div class="field-grid">
+              <label>
+                Audience
+                <input id="audience" placeholder="Home-care agency owners">
+              </label>
+              <label>
+                Offer
+                <input id="offer" placeholder="15-minute growth audit">
+              </label>
+            </div>
+
             <label>
-              Offer
-              <input id="offer" placeholder="15-minute growth audit">
+              Drip template (optional)
+              <select id="campaignTemplate">
+                <option value="">Generate from prompt (recommended)</option>
+              </select>
             </label>
           </div>
 
-          <label>
-            Drip template (optional)
-            <select id="campaignTemplate">
-              <option value="">Generate from prompt (recommended)</option>
-            </select>
-          </label>
-
-          <div class="section-title compact">
-            <div>
-              <p class="eyebrow">Leads</p>
-              <h2>CRM intake</h2>
+          <div class="builder-section">
+            <div class="section-title compact">
+              <div>
+                <p class="eyebrow">Step 2</p>
+                <h2>Lead intake</h2>
+              </div>
+              <button class="icon-button" type="button" id="addLead" title="Add lead">+</button>
             </div>
-            <button class="icon-button" type="button" id="addLead" title="Add lead">+</button>
-          </div>
 
-          <div class="lead-mode">
-            <div class="segmented" role="tablist" aria-label="Lead intake mode">
-              <button class="seg-btn is-active" type="button" id="leadModeBulk" role="tab" aria-selected="true">Bulk queue</button>
-              <button class="seg-btn" type="button" id="leadModeSingle" role="tab" aria-selected="false">Single test</button>
+            <div class="lead-mode">
+              <div class="segmented" role="tablist" aria-label="Lead intake mode">
+                <button class="seg-btn is-active" type="button" id="leadModeBulk" role="tab" aria-selected="true">Bulk queue</button>
+                <button class="seg-btn" type="button" id="leadModeSingle" role="tab" aria-selected="false">Single test</button>
+              </div>
+              <div class="lead-mode-actions">
+                <button class="secondary" type="button" id="loadFromCrm" title="Load existing CRM leads into the intake list">Load from CRM</button>
+                <button class="secondary" type="button" id="testSingle" title="Run the immediate call+SMS+email wave for the first lead only (does not queue full drip)">Test immediate wave</button>
+              </div>
             </div>
-            <div class="lead-mode-actions">
-              <button class="secondary" type="button" id="loadFromCrm" title="Load existing CRM leads into the intake list">Load from CRM</button>
-              <button class="secondary" type="button" id="testSingle" title="Run the immediate call+SMS+email wave for the first lead only (does not queue full drip)">Test immediate wave</button>
-            </div>
-          </div>
 
-          <div class="csv-import csv-grid">
-            <label class="file-pick">
-              Bulk CSV import
-              <input id="csvImport" type="file" accept=".csv,text/csv">
-            </label>
-            <button class="secondary mini" type="button" id="downloadCsvTemplate" title="Download a CSV template you can fill and re-upload">Template</button>
-            <button class="secondary mini" type="button" id="clearLeads">Clear</button>
-            <p class="setup-note" id="csvImportNote">CSV headers supported: name, company, email, phone. Upload only stages leads here. Nothing sends until you click Launch (then the server queues and runs the drip in the background).</p>
+            <div class="csv-import csv-grid">
+              <label class="file-pick">
+                Bulk CSV import
+                <input id="csvImport" type="file" accept=".csv,text/csv">
+              </label>
+              <button class="secondary mini" type="button" id="downloadCsvTemplate" title="Download a CSV template you can fill and re-upload">Template</button>
+              <button class="secondary mini" type="button" id="clearLeads">Clear</button>
+              <p class="setup-note" id="csvImportNote">CSV headers supported: name, company, email, phone. Upload only stages leads here. Nothing sends until you click Launch.</p>
+            </div>
+            <div class="lead-list" id="leadList"></div>
           </div>
-          <div class="lead-list" id="leadList"></div>
 
           <label id="agentWrap" class="agent-wrap hidden">
             Retell agent
             <select id="retellAgent"></select>
           </label>
 
-          <div class="action-row action-row-top">
+          <div class="action-row action-row-top builder-actions">
             <button class="secondary" type="button" id="previewCampaign" title="Generates your Touch map (call/SMS/email steps + timing) from the campaign prompt. No messages are sent until you launch.">Generate plan</button>
             <button class="secondary" type="button" id="jumpToPlan" title="Scroll to Touch map">Review Touch map</button>
           </div>
@@ -175,7 +188,7 @@
           </div>
         </div>
 
-        <div class="panel">
+        <div class="panel touch-panel">
           <div class="section-title compact">
             <div>
               <p class="eyebrow">Automation plan</p>
@@ -197,7 +210,7 @@
         </div>
       </section>
 
-      <section class="crm">
+      <section class="crm" id="crmSection">
         <div class="section-title">
           <div>
             <p class="eyebrow">CRM</p>

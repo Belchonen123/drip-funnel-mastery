@@ -233,7 +233,7 @@ function badge(channel) {
 
 function renderStatus(status) {
   $("#providerStatus").innerHTML = Object.entries(status).map(([key, value]) => (
-    `<span class="status-pill ${value.ready ? "live" : "blocked"}"><strong>${escapeHtml(key)}</strong> ${escapeHtml(value.status)}</span>`
+    `<span class="status-pill ${value.ready ? "live" : "blocked"}"><strong>${escapeHtml(key)}</strong><small>${escapeHtml(value.status)}</small></span>`
   )).join("");
 }
 
@@ -287,18 +287,26 @@ function renderCampaign(campaign, activities = []) {
 
 function renderTouchMap() {
   if (!state.planSteps.length) {
-    $("#touchMap").innerHTML = "";
+    $("#touchMap").innerHTML = `
+      <div class="empty-state">
+        <strong>No touch map yet</strong>
+        <span>Generate a plan to review the call, SMS, and email sequence before launch.</span>
+      </div>
+    `;
     return;
   }
   if (!state.planEditMode) {
     $("#touchMap").innerHTML = state.planSteps.map((step, index) => `
-      <article class="touch" data-step-index="${index}">
+      <article class="touch touch-${escapeHtml(step.channel)}" data-step-index="${index}">
         ${badge(step.channel)}
-        <div>
-          <h3>${escapeHtml(step.title)}</h3>
-          <p><strong>${escapeHtml(step.when)}</strong></p>
-          ${step.channel === "email" && step.subject ? `<p><strong>Subject:</strong> ${escapeHtml(step.subject)}</p>` : ""}
-          <p>${lineBreaks(step.body)}</p>
+        <div class="touch-body">
+          <div class="touch-head">
+            <h3>${escapeHtml(step.title)}</h3>
+            <span>${Number(step.delayMinutes || 0) === 0 ? "Immediate" : `+${escapeHtml(step.delayMinutes)}m`}</span>
+          </div>
+          <p class="touch-time">${escapeHtml(step.when)}</p>
+          ${step.channel === "email" && step.subject ? `<p class="touch-subject"><strong>Subject:</strong> ${escapeHtml(step.subject)}</p>` : ""}
+          <p class="touch-copy">${lineBreaks(step.body)}</p>
           <div class="touch-tools">
             <button class="secondary mini" type="button" data-action="ai">Generate with AI</button>
           </div>
@@ -311,9 +319,13 @@ function renderTouchMap() {
 
   const campaign = state.lastCampaign || { name: "Custom drip", goal: "", tone: "", summary: "" };
   const meta = `
-    <article class="touch touch-meta" data-campaign-meta="true">
+    <article class="touch touch-meta is-editing" data-campaign-meta="true">
       <span class="badge crm">plan</span>
-      <div>
+      <div class="touch-body">
+        <div class="touch-head">
+          <h3>Campaign metadata</h3>
+          <span>Edit mode</span>
+        </div>
         <div class="field-grid">
           <label>
             Campaign name
@@ -342,9 +354,13 @@ function renderTouchMap() {
     const isEmail = step.channel === "email";
     const delayValue = Number.isFinite(Number(step.delayMinutes)) ? Number(step.delayMinutes) : 0;
     return `
-    <article class="touch" data-step-index="${index}">
+    <article class="touch touch-${escapeHtml(step.channel)} is-editing" data-step-index="${index}">
       ${badge(step.channel)}
-      <div>
+      <div class="touch-body">
+        <div class="touch-head">
+          <h3>${escapeHtml(step.title || `Touch ${index + 1}`)}</h3>
+          <span>${delayValue === 0 ? "Immediate" : `+${escapeHtml(delayValue)}m`}</span>
+        </div>
         <div class="field-grid">
           <label>
             Channel
@@ -387,7 +403,7 @@ function renderTouchMap() {
           <button class="secondary mini" type="button" data-action="up">Up</button>
           <button class="secondary mini" type="button" data-action="down">Down</button>
           <button class="secondary mini" type="button" data-action="duplicate">Duplicate</button>
-          <button class="secondary mini" type="button" data-action="remove">Remove</button>
+          <button class="secondary mini danger-soft" type="button" data-action="remove">Remove</button>
           <button class="secondary mini" type="button" data-action="ai">Generate with AI</button>
         </div>
       </div>
@@ -584,6 +600,7 @@ function activityMarkup(activity) {
       <div>
         <h3>${escapeHtml(activity.title)}</h3>
         <p>${lineBreaks(activity.detail || activity.body)}</p>
+        <p class="activity-meta">${escapeHtml(activity.provider || "crm")}${activity.dueAt ? ` - due ${escapeHtml(activity.dueAt)}` : ""}</p>
       </div>
       <span class="activity-status">${escapeHtml(activity.status)}</span>
     </article>
@@ -643,10 +660,36 @@ function renderAnalytics(a) {
   `;
 }
 
+function renderAnalyticsDashboard(a) {
+  const card = $("#analyticsCard");
+  if (!card) return;
+  const t = a.totals || {};
+  const channelRow = ["email", "sms", "call"].map((ch) => {
+    const b = (a.byChannel && a.byChannel[ch]) || {};
+    return `<span title="${ch}"><strong>${ch}</strong> ${b.delivered || 0} sent / ${b.replied || 0} replied / ${b.failed || 0} failed</span>`;
+  }).join("");
+  card.innerHTML = `
+    <div class="analytics-head">
+      <div>
+        <p class="eyebrow">Engagement</p>
+        <h3>Live pipeline pulse</h3>
+      </div>
+      <span>${Math.round((t.replyRate || 0) * 100)}% reply rate</span>
+    </div>
+    <div class="analytics-grid">
+      <span class="metric"><strong>${t.leads || 0}</strong> leads</span>
+      <span class="metric"><strong>${t.replied || 0}</strong> replied</span>
+      <span class="metric"><strong>${t.hotLeads || 0}</strong> hot</span>
+      <span class="metric"><strong>${t.optedOut || 0}</strong> opted out</span>
+    </div>
+    <div class="metric-row">${channelRow}</div>
+  `;
+}
+
 async function loadAnalytics() {
   try {
     const data = await api("/api/analytics");
-    renderAnalytics(data);
+    renderAnalyticsDashboard(data);
   } catch { /* analytics is best-effort */ }
 }
 
@@ -672,6 +715,41 @@ function renderCrm(db) {
   loadAnalytics();
 
   $("#activityFeed").innerHTML = (db.activities || []).slice(0, 40).map(activityMarkup).join("") || `<p>No activity yet.</p>`;
+  bindActivityClicks();
+}
+
+function renderCrmDashboard(db) {
+  const leads = Array.isArray(db.leads) ? db.leads : [];
+  const activities = Array.isArray(db.activities) ? db.activities : [];
+  $("#crmLeads").innerHTML = leads.length ? leads.map((lead) => `
+    <article class="crm-card${lead.optedOut ? " is-optedout" : ""}" data-lead-id="${escapeHtml(lead.id)}" tabindex="0" title="Edit lead">
+      <div class="crm-card-head">
+        <h3>${escapeHtml(lead.name || "Unnamed lead")}</h3>
+        <span class="stage-pill">${escapeHtml(lead.stage || "New")}</span>
+      </div>
+      <p>${escapeHtml(lead.company || "No company")} / ${escapeHtml(lead.email || "No email")} / ${escapeHtml(lead.phone || "No phone")}</p>
+      <div class="metric-row">
+        <span>Score ${escapeHtml(lead.score || 0)}</span>
+        <span>${escapeHtml(lead.nextAction || "No next action")}</span>
+        ${lead.owner ? `<span>${escapeHtml(lead.owner)}</span>` : ""}
+        ${lead.source ? `<span>${escapeHtml(lead.source)}</span>` : ""}
+      </div>
+      ${leadBadges(lead)}
+      ${Array.isArray(lead.tags) && lead.tags.length ? `<div class="metric-row">${lead.tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div>` : ""}
+      ${lead.notes ? `<p>${escapeHtml(lead.notes)}</p>` : ""}
+    </article>
+  `).join("") : `
+    <div class="empty-state compact-empty">
+      <strong>No CRM leads yet</strong>
+      <span>Import leads or launch a drip to populate the pipeline.</span>
+    </div>
+  `;
+  bindLeadClicks();
+  loadAnalytics();
+
+  $("#activityFeed").innerHTML = activities.length
+    ? activities.slice(0, 40).map(activityMarkup).join("")
+    : `<div class="empty-state compact-empty"><strong>No activity yet</strong><span>Provider events, replies, and queued touches will appear here.</span></div>`;
   bindActivityClicks();
 }
 
@@ -823,7 +901,7 @@ function promptAdminToken() {
 async function refreshCrm(options = {}) {
   const skipAuthPrompt = Boolean(options.skipAuthPrompt);
   const db = await api("/api/crm", { skipAuthPrompt });
-  renderCrm(db);
+  renderCrmDashboard(db);
   loadTemplates({ skipAuthPrompt });
   loadActivityPage(true, { skipAuthPrompt });
 }
