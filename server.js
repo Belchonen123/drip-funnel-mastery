@@ -19,6 +19,7 @@ const aiResponder = require("./src/aiResponder");
 const enrichment = require("./src/enrichment");
 const aiScoring = require("./src/aiScoring");
 const { recommend } = require("./src/recommendations");
+const { cleanInboundEmail } = require("./src/emailParse");
 
 const PORT = Number(process.env.PORT || 4177);
 const ROOT = __dirname;
@@ -523,32 +524,47 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
     createdAt: now
   });
 
-  // Auto-responder: TCPA confirmation when lead opted out via SMS.
-  if (lead && classification.intent === "opt_out" && channel === "sms" && process.env.OPTOUT_AUTORESPONSE !== "0") {
-    try {
-      const confirmText = process.env.OPTOUT_CONFIRMATION_TEXT
-        || "You're unsubscribed and won't receive further messages. Reply HELP for help.";
-      const r = await sendSms({
-        campaign: { name: "TCPA confirmation", goal: "", tone: "" },
-        lead,
-        step: { channel: "sms", body: confirmText, title: "Opt-out confirmation" }
-      });
-      db.activities.unshift({
-        id: id("act"),
-        campaignId: null,
-        leadId: lead.id,
-        channel: "sms",
-        title: "Opt-out confirmation",
-        body: confirmText,
-        scheduledFor: "auto",
-        status: r.status || "sent",
-        provider: r.provider || "auto",
-        providerId: r.id || null,
-        detail: r.detail || "Opt-out confirmation sent.",
-        createdAt: new Date().toISOString()
-      });
-    } catch (error) {
-      console.error("opt-out confirmation failed", error.message);
+  // Auto-responder: opt-out confirmation. SMS for TCPA, email when the lead
+  // unsubscribes via email (CAN-SPAM doesn't require it but it's polite and
+  // closes the loop in the recipient's inbox).
+  if (lead && classification.intent === "opt_out" && process.env.OPTOUT_AUTORESPONSE !== "0") {
+    if (channel === "sms") {
+      try {
+        const confirmText = process.env.OPTOUT_CONFIRMATION_TEXT
+          || "You're unsubscribed and won't receive further messages. Reply HELP for help.";
+        const r = await sendSms({
+          campaign: { name: "TCPA confirmation", goal: "", tone: "" },
+          lead,
+          step: { channel: "sms", body: confirmText, title: "Opt-out confirmation" }
+        });
+        db.activities.unshift({
+          id: id("act"), campaignId: null, leadId: lead.id, channel: "sms",
+          title: "Opt-out confirmation", body: confirmText, scheduledFor: "auto",
+          status: r.status || "sent", provider: r.provider || "auto", providerId: r.id || null,
+          detail: r.detail || "Opt-out confirmation sent.", createdAt: new Date().toISOString()
+        });
+      } catch (error) {
+        console.error("opt-out SMS confirmation failed", error.message);
+      }
+    } else if (channel === "email" && lead.email) {
+      try {
+        const subject = process.env.OPTOUT_EMAIL_SUBJECT || "You've been unsubscribed";
+        const confirmText = process.env.OPTOUT_EMAIL_TEXT
+          || "Confirmed - you've been unsubscribed and won't receive further messages from us. Reply if you change your mind.";
+        const r = await sendEmail({
+          campaign: { name: "Unsubscribe confirmation", goal: "", tone: "" },
+          lead,
+          step: { channel: "email", subject, body: confirmText, title: "Opt-out confirmation" }
+        });
+        db.activities.unshift({
+          id: id("act"), campaignId: null, leadId: lead.id, channel: "email",
+          title: "Opt-out confirmation", body: confirmText, subject, scheduledFor: "auto",
+          status: r.status || "sent", provider: r.provider || "auto", providerId: r.id || null,
+          detail: r.detail || "Unsubscribe confirmation emailed.", createdAt: new Date().toISOString()
+        });
+      } catch (error) {
+        console.error("opt-out email confirmation failed", error.message);
+      }
     }
   }
 
@@ -1431,12 +1447,19 @@ async function handleApi(req, res, url) {
       payload = parseFormBody(raw);
     }
     const fromAddress = String(payload.from || payload.From || "").match(/[^<\s]+@[^>\s]+/)?.[0] || "";
-    const text = String(payload.text || payload.body || payload.html || "").slice(0, 10000);
     const messageId = String(payload.message_id || payload["Message-ID"] || "").slice(0, 200);
+    const cleanText = cleanInboundEmail({ text: payload.text || payload.body, html: payload.html });
     const db = await readDb();
+    // Idempotency: SendGrid retries the webhook on non-2xx. If we've already
+    // logged this message_id as an inbound activity, return success without
+    // re-processing - otherwise the same reply triggers branching, scoring,
+    // and outbox events twice.
+    if (messageId && db.activities.some((a) => a.providerId === messageId && a.channel === "email" && a.status === "received")) {
+      return json(res, 200, { ok: true, duplicate: true });
+    }
     const leadIndex = db.leads.findIndex((l) => l.email && fromAddress && l.email.toLowerCase() === fromAddress.toLowerCase());
     const lead = leadIndex >= 0 ? db.leads[leadIndex] : null;
-    const result = await applyReplyToLead({ db, lead, channel: "email", text, providerId: messageId, fromNumber: fromAddress });
+    const result = await applyReplyToLead({ db, lead, channel: "email", text: cleanText, providerId: messageId, fromNumber: fromAddress });
     await writeDbAndSync(db);
     return json(res, 200, { ok: true, intent: result.classification.intent, pausedCount: result.pausedCount });
   }
