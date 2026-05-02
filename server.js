@@ -22,6 +22,7 @@ const { recommend } = require("./src/recommendations");
 const { cleanInboundEmail } = require("./src/emailParse");
 const slack = require("./src/integrations/slack");
 const hubspot = require("./src/integrations/hubspot");
+const campaignControls = require("./src/campaignControls");
 
 const PORT = Number(process.env.PORT || 4177);
 const ROOT = __dirname;
@@ -827,6 +828,14 @@ async function executeActivity(activity, db, campaign, lead, selectedAgentId) {
       detail: "Lead opted out. All future touches are suppressed."
     };
   }
+  if (campaign && campaign.status === "paused") {
+    return {
+      status: "paused_campaign",
+      provider: "crm",
+      id: null,
+      detail: "Campaign is paused. Resume to continue."
+    };
+  }
   const step = {
     channel: activity.channel,
     title: activity.title,
@@ -1382,6 +1391,34 @@ async function handleApi(req, res, url) {
   }
   if (req.method === "POST" && url.pathname === "/api/campaigns") {
     return json(res, 201, await orchestrateCampaign(validate(schemas.campaignCreate, await body(req))));
+  }
+  if (req.method === "POST" && url.pathname.match(/^\/api\/campaigns\/[^/]+\/pause$/)) {
+    const campaignId = decodeURIComponent(url.pathname.split("/")[3]);
+    const db = await readDb();
+    const result = campaignControls.pauseCampaign(db, campaignId);
+    if (!result.ok) return json(res, 404, { error: result.error });
+    await writeDbAndSync(db);
+    sse.broadcast("campaign.paused", { campaignId, paused: result.paused });
+    return json(res, 200, { ok: true, paused: result.paused, campaign: result.campaign });
+  }
+  if (req.method === "POST" && url.pathname.match(/^\/api\/campaigns\/[^/]+\/resume$/)) {
+    const campaignId = decodeURIComponent(url.pathname.split("/")[3]);
+    const db = await readDb();
+    const result = campaignControls.resumeCampaign(db, campaignId);
+    if (!result.ok) return json(res, 404, { error: result.error });
+    await writeDbAndSync(db);
+    sse.broadcast("campaign.resumed", { campaignId, resumed: result.resumed });
+    return json(res, 200, { ok: true, resumed: result.resumed, campaign: result.campaign });
+  }
+  if (req.method === "PATCH" && url.pathname.match(/^\/api\/campaigns\/[^/]+\/agent$/)) {
+    const campaignId = decodeURIComponent(url.pathname.split("/")[3]);
+    const payload = await body(req);
+    const db = await readDb();
+    const result = campaignControls.updateCampaignAgent(db, campaignId, payload && payload.retellAgentId);
+    if (!result.ok) return json(res, 404, { error: result.error });
+    await writeDbAndSync(db);
+    sse.broadcast("campaign.agent_updated", { campaignId, retellAgentId: result.retellAgentId });
+    return json(res, 200, { ok: true, retellAgentId: result.retellAgentId, campaign: result.campaign });
   }
   if (req.method === "POST" && url.pathname === "/api/calls/start") {
     return json(res, 201, await startSingleCall(validate(schemas.callStart, await body(req))));
