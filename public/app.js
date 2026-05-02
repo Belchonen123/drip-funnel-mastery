@@ -1222,6 +1222,25 @@ function bindLeadModalTabs() {
       aiScoreBtn.textContent = "AI score";
     }
   });
+  const enrichBtn = $("#leadActionEnrich");
+  if (enrichBtn) enrichBtn.addEventListener("click", async () => {
+    if (!_activeLeadId) return;
+    enrichBtn.disabled = true;
+    enrichBtn.textContent = "Searching web…";
+    try {
+      const r = await api(`/api/leads/${encodeURIComponent(_activeLeadId)}/enrich`, { method: "POST" });
+      if (!r.enabled) notify("AI web enrichment disabled. Set AI_WEB_ENRICHMENT=1 + ANTHROPIC_API_KEY.", { type: "error" });
+      else if (r.enriched) toast(`Enriched lead from web search`, "success");
+      else toast("Web search returned no new info", "info");
+      await refreshCrm({ skipAuthPrompt: true });
+      openLeadEditor(_activeLeadId);
+    } catch (error) {
+      notify(error.message, { type: "error" });
+    } finally {
+      enrichBtn.disabled = false;
+      enrichBtn.textContent = "Enrich";
+    }
+  });
 }
 
 function closeLeadEditor() {
