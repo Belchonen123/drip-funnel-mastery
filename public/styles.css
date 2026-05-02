@@ -1374,6 +1374,75 @@ button:active {
   background: var(--red);
 }
 
+.agent-picker {
+  width: min(620px, 100%);
+}
+
+.agent-choice-list {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.agent-choice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: #fff;
+  color: var(--ink);
+  padding: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: border 140ms ease, box-shadow 140ms ease, background 140ms ease;
+}
+
+.agent-choice:hover,
+.agent-choice.is-selected {
+  border-color: rgba(79, 70, 229, 0.32);
+  background: #eef2ff;
+  box-shadow: var(--shadow-xs);
+}
+
+.agent-choice span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.agent-choice small {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.78rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-choice em {
+  color: var(--accent);
+  font-size: 0.78rem;
+  font-style: normal;
+  font-weight: 800;
+}
+
+.manual-agent-entry {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.manual-agent-entry summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 800;
+}
+
+.manual-agent-entry .dlg-input {
+  margin-top: 10px;
+}
+
 @media (max-width: 1180px) {
   .app-shell {
     grid-template-columns: 1fr;

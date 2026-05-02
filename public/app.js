@@ -1067,8 +1067,7 @@ function bindCampaignControlButtons(root = document) {
       if (action === "agent") {
         const agents = await api("/api/retell-agents", { skipAuthPrompt: true });
         const current = (state.crmDb.campaigns || []).find((campaign) => campaign.id === campaignId)?.retellAgentId || "";
-        const agentList = (agents.agents || []).slice(0, 12).map((agent) => `${agent.id} - ${agent.name || agent.status || "Agent"}`).join("\n") || "No agents loaded. Paste an agent id manually.";
-        const retellAgentId = await promptInput(`Paste the Retell agent id.\n\nAvailable agents:\n${agentList}`, { title: "Change Retell agent", defaultValue: current, placeholder: "agent_xxx" });
+        const retellAgentId = await chooseRetellAgent(agents.agents || [], current);
         if (retellAgentId === false) return;
         await api(`/api/campaigns/${encodeURIComponent(campaignId)}/agent`, { method: "PATCH", body: JSON.stringify({ retellAgentId }) });
         await refreshCrm({ skipAuthPrompt: true });
@@ -1797,6 +1796,105 @@ function confirmAction(message, { title = "Confirm", confirmLabel = "Confirm", d
 
 function promptInput(message, { title = "Input needed", defaultValue = "", placeholder = "" } = {}) {
   return dialog({ title, message, input: { defaultValue, placeholder, label: message }, confirmLabel: "Save" });
+}
+
+function chooseRetellAgent(agents = [], current = "") {
+  return new Promise((resolve) => {
+    const root = ensureDialogRoot();
+    const overlay = document.createElement("div");
+    overlay.className = "dlg-overlay";
+    const lastFocus = document.activeElement;
+    let selected = current || "";
+    const agentRows = agents.slice(0, 16).map((agent) => {
+      const idValue = String(agent.id || "");
+      const name = agent.name || agent.status || "Retell agent";
+      const isSelected = idValue === selected;
+      return `
+        <button class="agent-choice ${isSelected ? "is-selected" : ""}" type="button" data-agent-id="${escapeHtml(idValue)}" aria-pressed="${isSelected ? "true" : "false"}">
+          <span>
+            <strong>${escapeHtml(name)}</strong>
+            <small>${escapeHtml(idValue)}</small>
+          </span>
+          <em>${isSelected ? "Selected" : "Choose"}</em>
+        </button>
+      `;
+    }).join("");
+    overlay.innerHTML = `
+      <div class="dlg-card agent-picker" role="dialog" aria-modal="true" aria-labelledby="agent-picker-title">
+        <h3 id="agent-picker-title" class="dlg-title">Change Retell agent</h3>
+        <p class="dlg-message">Choose which Retell agent this campaign should use.</p>
+        <div class="agent-choice-list">
+          <button class="agent-choice ${selected ? "" : "is-selected"}" type="button" data-agent-id="" aria-pressed="${selected ? "false" : "true"}">
+            <span>
+              <strong>Use phone-number default</strong>
+              <small>Let Retell route by the configured from-number.</small>
+            </span>
+            <em>${selected ? "Choose" : "Selected"}</em>
+          </button>
+          ${agentRows || `<div class="empty-state compact-empty"><span>No Retell agents loaded. Paste an agent ID below.</span></div>`}
+        </div>
+        <details class="manual-agent-entry">
+          <summary>Paste agent ID manually</summary>
+          <input class="dlg-input" data-manual-agent placeholder="agent_xxx" value="${escapeHtml(current || "")}">
+        </details>
+        <div class="dlg-actions">
+          <button type="button" class="secondary" data-act="cancel">Cancel</button>
+          <button type="button" class="launch" data-act="confirm">Save agent</button>
+        </div>
+      </div>
+    `;
+    root.appendChild(overlay);
+
+    const choices = Array.from(overlay.querySelectorAll("[data-agent-id]"));
+    const manual = overlay.querySelector("[data-manual-agent]");
+    const confirmBtn = overlay.querySelector('[data-act="confirm"]');
+    const cancelBtn = overlay.querySelector('[data-act="cancel"]');
+
+    function paintChoices() {
+      for (const choice of choices) {
+        const active = choice.dataset.agentId === selected;
+        choice.classList.toggle("is-selected", active);
+        choice.setAttribute("aria-pressed", active ? "true" : "false");
+        const label = choice.querySelector("em");
+        if (label) label.textContent = active ? "Selected" : "Choose";
+      }
+    }
+
+    function close(value) {
+      document.removeEventListener("keydown", onKey);
+      overlay.remove();
+      try { lastFocus && lastFocus.focus && lastFocus.focus(); } catch { /* ignore */ }
+      resolve(value);
+    }
+
+    function onKey(event) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close(false);
+      }
+    }
+
+    for (const choice of choices) {
+      choice.addEventListener("click", () => {
+        selected = choice.dataset.agentId || "";
+        if (manual) manual.value = selected;
+        paintChoices();
+      });
+    }
+    if (manual) {
+      manual.addEventListener("input", () => {
+        selected = manual.value.trim();
+        paintChoices();
+      });
+    }
+    overlay.addEventListener("click", (event) => {
+      if (event.target === overlay) close(false);
+    });
+    cancelBtn.addEventListener("click", () => close(false));
+    confirmBtn.addEventListener("click", () => close(manual && manual.value.trim() ? manual.value.trim() : selected));
+    document.addEventListener("keydown", onKey);
+    (choices.find((choice) => choice.classList.contains("is-selected")) || choices[0] || confirmBtn).focus();
+  });
 }
 
 async function generatePromptPlan(button) {
