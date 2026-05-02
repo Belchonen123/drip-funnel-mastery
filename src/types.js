@@ -109,7 +109,7 @@
  * @property {Lead[]} leads
  * @property {Activity[]} activities
  * @property {string} [createdAt]
- * @property {{ enabled: boolean, leads?: number, campaigns?: number, activities?: number, syncedAt?: string, error?: string }} [lastConvexSync]
+ * @property {{ enabled: boolean, tenants?: number, users?: number, leads?: number, campaigns?: number, activities?: number, segments?: number, campaignTemplates?: number, integrationConfigs?: number, syncedAt?: string, error?: string }} [lastConvexSync]
  */
 
 /**

@@ -43,6 +43,7 @@ const DB_FILE = path.join(DATA_DIR, "crm.json");
 const PUBLIC_DIR = path.join(ROOT, "public");
 const MAX_JSON_BYTES = Number(process.env.MAX_JSON_BYTES || 1024 * 1024);
 const MAX_CSV_BYTES = Number(process.env.MAX_CSV_BYTES || 8 * 1024 * 1024);
+const DEFAULT_TENANT_ID = "default";
 let convexClient = null;
 let convexApi = null;
 let lastQueueTick = { ranAt: null, processed: 0, syncedCalls: 0, error: "" };
@@ -73,6 +74,10 @@ async function getConvex() {
   convexClient = new ConvexHttpClient(process.env.CONVEX_URL);
   convexApi = generated.api;
   return { client: convexClient, api: convexApi };
+}
+
+function currentTenantId() {
+  return String(process.env.CRM_TENANT_ID || process.env.VERCEL_PROJECT_ID || DEFAULT_TENANT_ID).trim() || DEFAULT_TENANT_ID;
 }
 
 function loadEnv(overwrite = false) {
@@ -186,71 +191,31 @@ function ensureDataFile() {
   }
 }
 
+function fromConvexDoc(doc) {
+  const { _id, _creationTime, localId, ...rest } = doc || {};
+  void _id;
+  void _creationTime;
+  return { id: localId, ...rest };
+}
+
 async function readDb() {
   if (process.env.CONVEX_URL && process.env.VERCEL) {
     const convex = await getConvex();
-    if (!convex) return { campaigns: [], leads: [], activities: [], createdAt: new Date().toISOString() };
-    const dump = await convex.client.query(convex.api.crm.dump, {});
-    const leads = (dump.leads || []).map((doc) => ({
-      id: doc.localId,
-      name: doc.name,
-      company: doc.company,
-      email: doc.email,
-      phone: doc.phone,
-      stage: doc.stage,
-      score: doc.score,
-      source: doc.source || "",
-      owner: doc.owner || "",
-      tags: doc.tags || [],
-      nextAction: doc.nextAction,
-      notes: doc.notes,
-      lastTouch: doc.lastTouch || "",
-      updatedAt: doc.updatedAt || ""
-    }));
-    const campaigns = (dump.campaigns || []).map((doc) => ({
-      id: doc.localId,
-      name: doc.name,
-      goal: doc.goal,
-      tone: doc.tone,
-      summary: doc.summary,
-      generatedBy: doc.generatedBy || "",
-      steps: Array.isArray(doc.steps) ? doc.steps.map((s) => ({
-        channel: s.channel,
-        title: s.title,
-        when: s.when,
-        delayMinutes: s.delayMinutes,
-        body: s.body,
-        subject: s.subject || "",
-        html: s.html || ""
-      })) : [],
-      status: doc.status,
-      description: doc.description,
-      audience: doc.audience,
-      offer: doc.offer,
-      retellAgentId: doc.retellAgentId || "",
-      createdAt: doc.createdAt,
-      updatedAt: doc.updatedAt || ""
-    }));
-    const activities = (dump.activities || []).map((doc) => ({
-      id: doc.localId,
-      campaignId: doc.campaignId || null,
-      leadId: doc.leadId || null,
-      channel: doc.channel,
-      title: doc.title,
-      body: doc.body,
-      subject: doc.subject || "",
-      html: doc.html || "",
-      scheduledFor: doc.scheduledFor,
-      dueAt: doc.dueAt || "",
-      status: doc.status,
-      provider: doc.provider,
-      providerId: doc.providerId || null,
-      detail: doc.detail,
-      attempts: doc.attempts || 0,
-      createdAt: doc.createdAt,
-      updatedAt: doc.updatedAt || ""
-    }));
-    return { campaigns, leads, activities, createdAt: new Date().toISOString() };
+    if (!convex) return { campaigns: [], leads: [], activities: [], segments: [], campaignTemplates: [], createdAt: new Date().toISOString() };
+    const tenantId = currentTenantId();
+    const dump = await convex.client.query(convex.api.crm.dump, { tenantId });
+    return {
+      tenantId,
+      tenants: (dump.tenants || []).map(fromConvexDoc),
+      users: (dump.users || []).map(fromConvexDoc),
+      campaigns: (dump.campaigns || []).map(fromConvexDoc),
+      leads: (dump.leads || []).map(fromConvexDoc),
+      activities: (dump.activities || []).map(fromConvexDoc),
+      segments: (dump.segments || []).map(fromConvexDoc),
+      campaignTemplates: (dump.campaignTemplates || []).map(fromConvexDoc),
+      integrationConfigs: (dump.integrationConfigs || []).map(fromConvexDoc),
+      createdAt: new Date().toISOString()
+    };
   }
 
   const text = await fs.readFile(DB_FILE, "utf8");
@@ -270,8 +235,75 @@ function cleanOptional(value) {
   return text || undefined;
 }
 
-function convexLead(lead) {
+function cleanOptionalNumber(value) {
+  return value === undefined || value === null || value === "" ? undefined : Number(value);
+}
+
+function cleanOptionalBoolean(value) {
+  return typeof value === "boolean" ? value : undefined;
+}
+
+function cleanStringArray(value) {
+  return Array.isArray(value) ? value.map((item) => String(item || "").trim()).filter(Boolean) : undefined;
+}
+
+function convexTenant() {
+  const now = new Date().toISOString();
+  const tenantId = currentTenantId();
   return {
+    localId: tenantId,
+    name: process.env.CRM_TENANT_NAME || process.env.VERCEL_PROJECT_ID || "Default workspace",
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+function convexStep(step) {
+  return {
+    channel: String(step.channel || "").trim(),
+    title: String(step.title || "").trim(),
+    when: String(step.when || "").trim(),
+    delayMinutes: Number(step.delayMinutes || 0),
+    body: String(step.body || ""),
+    subject: cleanOptional(step.subject),
+    html: cleanOptional(step.html),
+    variants: Array.isArray(step.variants)
+      ? step.variants
+        .filter((variant) => String(variant && variant.body || "").trim())
+        .map((variant) => ({
+          subject: cleanOptional(variant.subject),
+          body: String(variant.body || ""),
+          html: cleanOptional(variant.html)
+        }))
+      : undefined
+  };
+}
+
+function convexBranches(branches) {
+  if (!branches || typeof branches !== "object") return undefined;
+  const out = {};
+  if (Array.isArray(branches.interested)) out.interested = branches.interested.map(convexStep);
+  if (Array.isArray(branches.declined)) out.declined = branches.declined.map(convexStep);
+  return Object.keys(out).length ? out : undefined;
+}
+
+function convexUser(user) {
+  const tenantId = currentTenantId();
+  return {
+    tenantId,
+    localId: user.id || user.email || `${tenantId}:operator`,
+    email: cleanOptional(user.email),
+    name: cleanOptional(user.name),
+    role: user.role || "operator",
+    createdAt: user.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
+}
+
+function convexLead(lead) {
+  const tenantId = currentTenantId();
+  return {
+    tenantId,
     localId: lead.id,
     name: lead.name || "",
     company: lead.company || "",
@@ -285,42 +317,69 @@ function convexLead(lead) {
     nextAction: lead.nextAction || "",
     notes: lead.notes || "",
     lastTouch: cleanOptional(lead.lastTouch),
+    aiStage: cleanOptional(lead.aiStage),
+    aiIntent: cleanOptional(lead.aiIntent),
+    aiConfidence: cleanOptionalNumber(lead.aiConfidence),
+    aiReason: cleanOptional(lead.aiReason),
+    optedOut: cleanOptionalBoolean(lead.optedOut),
+    optedOutAt: cleanOptional(lead.optedOutAt),
+    replySentiment: cleanOptional(lead.replySentiment),
+    replyChannel: cleanOptional(lead.replyChannel),
+    repliedAt: cleanOptional(lead.repliedAt),
+    title: cleanOptional(lead.title),
+    timezone: cleanOptional(lead.timezone),
+    bestTime: cleanOptional(lead.bestTime),
+    decisionTimeline: cleanOptional(lead.decisionTimeline),
+    budget: cleanOptional(lead.budget),
+    location: cleanOptional(lead.location),
+    industry: cleanOptional(lead.industry),
+    companySize: cleanOptional(lead.companySize),
+    linkedin: cleanOptional(lead.linkedin),
+    domain: cleanOptional(lead.domain),
+    enrichedAt: cleanOptional(lead.enrichedAt),
+    enrichedBy: cleanOptional(lead.enrichedBy),
+    lastEnrichmentAt: cleanOptional(lead.lastEnrichmentAt),
+    objections: cleanStringArray(lead.objections),
+    competitors: cleanStringArray(lead.competitors),
+    mentionedTopics: cleanStringArray(lead.mentionedTopics),
+    mentionedUrls: cleanStringArray(lead.mentionedUrls),
+    importedAt: cleanOptional(lead.importedAt),
+    createdAt: cleanOptional(lead.createdAt),
     updatedAt: new Date().toISOString()
   };
 }
 
 function convexCampaign(campaign) {
+  const tenantId = currentTenantId();
   return {
+    tenantId,
     localId: campaign.id,
     name: campaign.name || "",
     goal: campaign.goal || "",
     tone: campaign.tone || "",
     summary: campaign.summary || "",
     generatedBy: cleanOptional(campaign.generatedBy),
-    steps: Array.isArray(campaign.steps) ? campaign.steps.map((step) => ({
-      channel: String(step.channel || "").trim(),
-      title: String(step.title || "").trim(),
-      when: String(step.when || "").trim(),
-      delayMinutes: Number(step.delayMinutes || 0),
-      body: String(step.body || ""),
-      subject: cleanOptional(step.subject),
-      html: cleanOptional(step.html),
-      variants: Array.isArray(step.variants) ? step.variants : []
-    })) : [],
-    branches: campaign.branches || {},
+    steps: Array.isArray(campaign.steps) ? campaign.steps.map(convexStep) : [],
+    branches: convexBranches(campaign.branches),
     status: campaign.status || "",
+    pauseReason: cleanOptional(campaign.pauseReason),
+    pauseAlarms: cleanStringArray(campaign.pauseAlarms),
     description: campaign.description || "",
     audience: campaign.audience || "",
     offer: campaign.offer || "",
-    bookingUrl: campaign.bookingUrl || "",
+    bookingUrl: cleanOptional(campaign.bookingUrl),
+    voicemailMessage: cleanOptional(campaign.voicemailMessage),
     retellAgentId: cleanOptional(campaign.retellAgentId),
+    fromTemplateId: cleanOptional(campaign.fromTemplateId),
     createdAt: campaign.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };
 }
 
 function convexActivity(activity) {
+  const tenantId = currentTenantId();
   return {
+    tenantId,
     localId: activity.id,
     campaignId: cleanOptional(activity.campaignId),
     leadId: cleanOptional(activity.leadId),
@@ -336,17 +395,107 @@ function convexActivity(activity) {
     providerId: cleanOptional(activity.providerId),
     detail: activity.detail || "",
     attempts: Number(activity.attempts || 0),
+    replyToActivityId: cleanOptional(activity.replyToActivityId),
+    branch: cleanOptional(activity.branch),
+    variantIndex: cleanOptionalNumber(activity.variantIndex),
+    agentUsed: cleanOptional(activity.agentUsed),
+    agentSource: cleanOptional(activity.agentSource),
+    recordingUrl: cleanOptional(activity.recordingUrl),
+    callLogUrl: cleanOptional(activity.callLogUrl),
+    transcript: cleanOptional(activity.transcript),
+    transcriptTurns: Array.isArray(activity.transcriptTurns) ? activity.transcriptTurns : undefined,
+    callSummary: cleanOptional(activity.callSummary),
+    userSentiment: cleanOptional(activity.userSentiment),
+    callSuccessful: cleanOptionalBoolean(activity.callSuccessful),
+    inVoicemail: cleanOptionalBoolean(activity.inVoicemail),
+    callDurationMs: cleanOptionalNumber(activity.callDurationMs),
+    callStartedAt: cleanOptional(activity.callStartedAt),
+    callEndedAt: cleanOptional(activity.callEndedAt),
+    disconnectionReason: cleanOptional(activity.disconnectionReason),
+    lastAttemptAt: cleanOptional(activity.lastAttemptAt),
+    lastSyncAt: cleanOptional(activity.lastSyncAt),
     createdAt: activity.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };
 }
 
+function convexSegment(segment) {
+  const tenantId = currentTenantId();
+  return {
+    tenantId,
+    localId: segment.id,
+    name: segment.name || "",
+    description: cleanOptional(segment.description),
+    query: segment.query || {},
+    createdAt: segment.createdAt || new Date().toISOString(),
+    updatedAt: segment.updatedAt || new Date().toISOString()
+  };
+}
+
+function convexCampaignTemplate(template) {
+  const tenantId = currentTenantId();
+  return {
+    tenantId,
+    localId: template.id,
+    name: template.name || "",
+    description: cleanOptional(template.description),
+    goal: cleanOptional(template.goal),
+    tone: cleanOptional(template.tone),
+    summary: cleanOptional(template.summary),
+    audience: cleanOptional(template.audience),
+    offer: cleanOptional(template.offer),
+    steps: Array.isArray(template.steps) ? template.steps.map(convexStep) : [],
+    branches: convexBranches(template.branches),
+    bookingUrl: cleanOptional(template.bookingUrl),
+    voicemailMessage: cleanOptional(template.voicemailMessage),
+    sourceCampaignId: cleanOptional(template.sourceCampaignId),
+    createdAt: template.createdAt || new Date().toISOString(),
+    updatedAt: template.updatedAt || new Date().toISOString()
+  };
+}
+
+function convexIntegrationConfigs() {
+  const tenantId = currentTenantId();
+  const settings = getSettingsSummary();
+  const publicValues = settings.publicValues || {};
+  return Object.entries(settings.configured || {}).map(([key, configured]) => ({
+    tenantId,
+    localId: `${tenantId}:${key}`,
+    key,
+    label: key.replaceAll("_", " "),
+    configured: Boolean(configured),
+    publicValue: Object.prototype.hasOwnProperty.call(publicValues, key) ? publicValues[key] : undefined,
+    updatedAt: new Date().toISOString()
+  }));
+}
+
 async function syncDbToConvex(db) {
   const convex = await getConvex();
-  if (!convex) return { enabled: false, leads: 0, campaigns: 0, activities: 0 };
+  if (!convex) {
+    return {
+      enabled: false,
+      tenants: 0,
+      users: 0,
+      leads: 0,
+      campaigns: 0,
+      activities: 0,
+      segments: 0,
+      campaignTemplates: 0,
+      integrationConfigs: 0
+    };
+  }
+  await convex.client.mutation(convex.api.crm.upsertTenant, convexTenant());
+  let users = 0;
   let leads = 0;
   let campaigns = 0;
   let activities = 0;
+  let segments = 0;
+  let campaignTemplates = 0;
+  let integrationConfigs = 0;
+  for (const user of db.users || []) {
+    await convex.client.mutation(convex.api.crm.upsertUser, convexUser(user));
+    users += 1;
+  }
   for (const lead of db.leads || []) {
     await convex.client.mutation(convex.api.crm.upsertLead, convexLead(lead));
     leads += 1;
@@ -359,13 +508,35 @@ async function syncDbToConvex(db) {
     await convex.client.mutation(convex.api.crm.upsertActivity, convexActivity(activity));
     activities += 1;
   }
-  return { enabled: true, leads, campaigns, activities };
+  for (const segment of db.segments || []) {
+    await convex.client.mutation(convex.api.crm.upsertSegment, convexSegment(segment));
+    segments += 1;
+  }
+  for (const template of db.campaignTemplates || []) {
+    await convex.client.mutation(convex.api.crm.upsertCampaignTemplate, convexCampaignTemplate(template));
+    campaignTemplates += 1;
+  }
+  for (const integrationConfig of convexIntegrationConfigs()) {
+    await convex.client.mutation(convex.api.crm.upsertIntegrationConfig, integrationConfig);
+    integrationConfigs += 1;
+  }
+  return {
+    enabled: true,
+    tenants: 1,
+    users,
+    leads,
+    campaigns,
+    activities,
+    segments,
+    campaignTemplates,
+    integrationConfigs
+  };
 }
 
 async function getConvexCounts() {
   const convex = await getConvex();
   if (!convex) return { enabled: false };
-  const counts = await convex.client.query(convex.api.crm.counts, {});
+  const counts = await convex.client.query(convex.api.crm.counts, { tenantId: currentTenantId() });
   return { enabled: true, ...counts };
 }
 
