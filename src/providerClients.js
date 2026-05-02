@@ -75,7 +75,7 @@ function providerStatus() {
       ready: callMissing.length === 0,
       status: callMissing.length === 0 ? "live" : "needs setup",
       missing: callMissing,
-      retellAgentId: has(process.env.RETELL_AGENT_ID) ? "configured" : "select or phone default"
+      retellAgentId: has(process.env.RETELL_AGENT_ID) ? "env default configured" : "campaign agent required"
     }
   };
 }
