@@ -20,6 +20,7 @@ const state = {
 
 const $ = (selector) => document.querySelector(selector);
 const ADMIN_TOKEN_KEY = "dripFunnelAdminToken";
+const COMMAND_HEADER_COLLAPSED_KEY = "dripFunnelCommandHeaderCollapsed";
 
 function escapeHtml(value) {
   return String(value || "")
@@ -1081,7 +1082,31 @@ function showView(view) {
   });
 }
 
+function setCommandHeaderCollapsed(collapsed) {
+  const header = document.querySelector(".command-header");
+  const button = $("#toggleCommandHeader");
+  if (!header || !button) return;
+  header.classList.toggle("is-collapsed", collapsed);
+  button.textContent = collapsed ? "Show overview" : "Hide overview";
+  button.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  try {
+    window.localStorage.setItem(COMMAND_HEADER_COLLAPSED_KEY, collapsed ? "1" : "0");
+  } catch { /* localStorage can be unavailable in private contexts */ }
+}
+
+function initCommandHeaderToggle() {
+  let collapsed = false;
+  try {
+    collapsed = window.localStorage.getItem(COMMAND_HEADER_COLLAPSED_KEY) === "1";
+  } catch { /* ignore storage failures */ }
+  setCommandHeaderCollapsed(collapsed);
+  $("#toggleCommandHeader")?.addEventListener("click", () => {
+    setCommandHeaderCollapsed(!document.querySelector(".command-header")?.classList.contains("is-collapsed"));
+  });
+}
+
 function initNav() {
+  initCommandHeaderToggle();
   document.querySelectorAll("[data-view]").forEach((button) => {
     button.addEventListener("click", () => showView(button.dataset.view));
   });

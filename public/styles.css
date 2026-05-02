@@ -193,6 +193,37 @@ h3 {
   box-shadow: var(--shadow-md);
 }
 
+.command-toggle-row {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  min-height: 32px;
+}
+
+.command-toggle-row > div {
+  display: none;
+  min-width: 0;
+}
+
+.command-toggle-row strong {
+  display: block;
+  color: var(--ink);
+  font-size: 0.98rem;
+  line-height: 1.2;
+}
+
+.command-kicker {
+  display: block;
+  color: var(--accent);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+
 .command-copy {
   display: grid;
   gap: 6px;
@@ -282,6 +313,30 @@ h3 {
   background: rgba(255, 255, 255, 0.78);
   padding: 14px;
   box-shadow: var(--shadow);
+}
+
+.command-header.is-collapsed {
+  grid-template-columns: 1fr;
+  gap: 0;
+  margin-bottom: 14px;
+  padding: 12px 16px;
+  background: rgba(255, 255, 255, 0.94);
+  border-color: var(--line);
+  box-shadow: var(--shadow-sm);
+}
+
+.command-header.is-collapsed .command-toggle-row {
+  justify-content: space-between;
+}
+
+.command-header.is-collapsed .command-toggle-row > div {
+  display: block;
+}
+
+.command-header.is-collapsed .command-copy,
+.command-header.is-collapsed .command-status,
+.command-header.is-collapsed .platform-map {
+  display: none;
 }
 
 .status-strip {
