@@ -6,7 +6,9 @@ const { existsSync, mkdirSync, readFileSync } = require("node:fs");
 const { URL } = require("node:url");
 const { buildCampaign, buildCampaignFast, rewriteActivityWithClaude, generateStepWithClaude } = require("./src/campaignEngine");
 const { ENV_KEYS, sendEmail, sendSms, startAiCall, getAiCall, listRetellAgents, listRetellPhoneNumbers, providerStatus } = require("./src/providerClients");
-const { classifyReply } = require("./src/replyClassifier");
+const { classifyReply, classifyReplyWithAi } = require("./src/replyClassifier");
+const { adjustForSchedule, resolveSchedule } = require("./src/schedule");
+const { computeAnalytics } = require("./src/analytics");
 
 const PORT = Number(process.env.PORT || 4177);
 const ROOT = __dirname;
@@ -23,7 +25,8 @@ const PUBLIC_API_PATHS = new Set([
   "/api/health",
   "/api/retell-webhook",
   "/api/sms-webhook/twilio",
-  "/api/sms-webhook/telnyx"
+  "/api/sms-webhook/telnyx",
+  "/api/email-webhook/sendgrid"
 ]);
 
 loadEnv();
@@ -439,8 +442,13 @@ function parseFormBody(text) {
   return out;
 }
 
-function applyReplyToLead({ db, lead, channel, text, providerId, fromNumber }) {
-  const classification = classifyReply(text);
+async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumber, useAi = true }) {
+  const campaign = lead && lead.id
+    ? db.campaigns.find((c) => db.activities.some((a) => a.leadId === lead.id && a.campaignId === c.id))
+    : null;
+  const classification = useAi
+    ? await classifyReplyWithAi(text, { campaign, lead })
+    : classifyReply(text);
   const now = new Date().toISOString();
   if (lead) {
     lead.repliedAt = now;
@@ -619,9 +627,27 @@ function findLeadIndex(leads, lead) {
   });
 }
 
-function dueDateForStep(startedAt, step) {
+function dueDateForStep(startedAt, step, campaign = null) {
   const delay = Number.isFinite(Number(step.delayMinutes)) ? Number(step.delayMinutes) : 0;
-  return new Date(new Date(startedAt).getTime() + delay * 60 * 1000).toISOString();
+  const target = new Date(new Date(startedAt).getTime() + delay * 60 * 1000).toISOString();
+  return campaign ? adjustForSchedule(target, campaign) : target;
+}
+
+const RETRY_DELAYS_MIN = [5, 30, 180]; // 5min, 30min, 3hr
+
+function applyRetryBackoff(activity, campaign) {
+  const attempt = Number(activity.attempts || 0);
+  if (attempt >= RETRY_DELAYS_MIN.length) {
+    activity.status = "failed_permanent";
+    activity.detail = `Giving up after ${attempt} attempts. ${activity.detail || ""}`.trim();
+    return false;
+  }
+  const minutes = RETRY_DELAYS_MIN[Math.min(attempt - 1, RETRY_DELAYS_MIN.length - 1)] ?? RETRY_DELAYS_MIN[0];
+  const next = new Date(Date.now() + minutes * 60 * 1000).toISOString();
+  activity.dueAt = campaign ? adjustForSchedule(next, campaign) : next;
+  activity.status = "queued";
+  activity.detail = `Retrying in ~${minutes} min (attempt ${attempt}/${RETRY_DELAYS_MIN.length}). ${activity.detail || ""}`.trim();
+  return true;
 }
 
 function isDue(iso) {
@@ -693,12 +719,19 @@ async function processQueuedActivities(db = null) {
     const lead = store.leads.find((item) => item.id === activity.leadId);
     if (!campaign || !lead) continue;
     const result = await executeActivity(activity, store, campaign, lead, campaign.retellAgentId);
-    activity.status = result.status;
-    activity.provider = result.provider;
-    activity.providerId = result.id || activity.providerId || null;
-    activity.detail = result.detail;
     activity.attempts = Number(activity.attempts || 0) + 1;
     activity.lastAttemptAt = new Date().toISOString();
+    if (result.status === "failed") {
+      activity.provider = result.provider;
+      activity.providerId = result.id || activity.providerId || null;
+      activity.detail = result.detail;
+      applyRetryBackoff(activity, campaign);
+    } else {
+      activity.status = result.status;
+      activity.provider = result.provider;
+      activity.providerId = result.id || activity.providerId || null;
+      activity.detail = result.detail;
+    }
     lead.lastTouch = activity.lastAttemptAt;
     lead.stage = result.status === "started" || result.status === "sent" ? "In sequence" : lead.stage;
     processed += 1;
@@ -837,7 +870,7 @@ async function orchestrateCampaign(payload) {
     mergedLead.nextAction = campaign.steps[0] ? campaign.steps[0].title : "Review response";
 
     for (const step of campaign.steps) {
-      const dueAt = dueDateForStep(startedAt, step);
+      const dueAt = dueDateForStep(startedAt, step, campaignRecord);
       const activity = {
         id: id("act"),
         campaignId: campaignRecord.id,
@@ -1164,7 +1197,7 @@ async function handleApi(req, res, url) {
     }
     let intentNote = "";
     if (lead && transcript) {
-      const result = applyReplyToLead({ db, lead, channel: "call", text: transcript, providerId: callId, fromNumber: "" });
+      const result = await applyReplyToLead({ db, lead, channel: "call", text: transcript, providerId: callId, fromNumber: "" });
       intentNote = ` Intent: ${result.classification.intent}.`;
       if (result.pausedCount) intentNote += ` Paused ${result.pausedCount} queued.`;
     } else {
@@ -1199,7 +1232,7 @@ async function handleApi(req, res, url) {
     const messageSid = params.MessageSid || params.SmsSid || "";
     const leadIndex = findLeadByPhone(db.leads, fromNumber);
     const lead = leadIndex >= 0 ? db.leads[leadIndex] : null;
-    const result = applyReplyToLead({ db, lead, channel: "sms", text: messageBody, providerId: messageSid, fromNumber });
+    const result = await applyReplyToLead({ db, lead, channel: "sms", text: messageBody, providerId: messageSid, fromNumber });
     await writeDbAndSync(db);
     return json(res, 200, { ok: true, intent: result.classification.intent, pausedCount: result.pausedCount });
   }
@@ -1213,9 +1246,70 @@ async function handleApi(req, res, url) {
     const db = await readDb();
     const leadIndex = findLeadByPhone(db.leads, fromNumber);
     const lead = leadIndex >= 0 ? db.leads[leadIndex] : null;
-    const result = applyReplyToLead({ db, lead, channel: "sms", text: messageBody, providerId: messageSid, fromNumber });
+    const result = await applyReplyToLead({ db, lead, channel: "sms", text: messageBody, providerId: messageSid, fromNumber });
     await writeDbAndSync(db);
     return json(res, 200, { ok: true, intent: result.classification.intent, pausedCount: result.pausedCount });
+  }
+  if (req.method === "POST" && url.pathname === "/api/email-webhook/sendgrid") {
+    // SendGrid Inbound Parse posts multipart/form-data. We accept either JSON
+    // (for testing / proxies) or urlencoded form bodies. Auth: optional shared
+    // secret in `?secret=...` matching SENDGRID_INBOUND_SECRET.
+    const expected = String(process.env.SENDGRID_INBOUND_SECRET || "").trim();
+    if (expected && !timingSafeEqualStr(url.searchParams.get("secret") || "", expected)) {
+      return json(res, 401, { error: "Invalid SendGrid secret." });
+    }
+    const raw = await rawBody(req, MAX_JSON_BYTES);
+    let payload = {};
+    if ((req.headers["content-type"] || "").includes("application/json")) {
+      try { payload = raw ? JSON.parse(raw) : {}; } catch { return json(res, 400, { error: "Invalid JSON." }); }
+    } else {
+      payload = parseFormBody(raw);
+    }
+    const fromAddress = String(payload.from || payload.From || "").match(/[^<\s]+@[^>\s]+/)?.[0] || "";
+    const text = String(payload.text || payload.body || payload.html || "").slice(0, 10000);
+    const messageId = String(payload.message_id || payload["Message-ID"] || "").slice(0, 200);
+    const db = await readDb();
+    const leadIndex = db.leads.findIndex((l) => l.email && fromAddress && l.email.toLowerCase() === fromAddress.toLowerCase());
+    const lead = leadIndex >= 0 ? db.leads[leadIndex] : null;
+    const result = await applyReplyToLead({ db, lead, channel: "email", text, providerId: messageId, fromNumber: fromAddress });
+    await writeDbAndSync(db);
+    return json(res, 200, { ok: true, intent: result.classification.intent, pausedCount: result.pausedCount });
+  }
+  if (req.method === "GET" && url.pathname === "/api/analytics") {
+    const db = await readDb();
+    return json(res, 200, computeAnalytics(db));
+  }
+  if (req.method === "GET" && url.pathname === "/api/dnc") {
+    const db = await readDb();
+    const list = (db.leads || [])
+      .filter((l) => l.optedOut)
+      .map((l) => ({
+        id: l.id,
+        name: l.name,
+        company: l.company,
+        email: l.email,
+        phone: l.phone,
+        optedOutAt: l.optedOutAt,
+        replyChannel: l.replyChannel || ""
+      }));
+    return json(res, 200, { count: list.length, leads: list });
+  }
+  if (req.method === "GET" && url.pathname === "/api/schedule/preview") {
+    const tz = url.searchParams.get("timezone") || "America/New_York";
+    const start = Number(url.searchParams.get("start") || 20);
+    const end = Number(url.searchParams.get("end") || 9);
+    const at = url.searchParams.get("at") || new Date().toISOString();
+    const adjusted = adjustForSchedule(at, { schedule: { timezone: tz, quietHoursStart: start, quietHoursEnd: end } });
+    return json(res, 200, { input: at, adjusted, schedule: resolveSchedule({ schedule: { timezone: tz, quietHoursStart: start, quietHoursEnd: end } }) });
+  }
+  if (req.method === "POST" && url.pathname.match(/^\/api\/leads\/[^/]+\/optout$/)) {
+    const leadId = decodeURIComponent(url.pathname.split("/")[3]);
+    const db = await readDb();
+    const lead = db.leads.find((l) => l.id === leadId);
+    if (!lead) return json(res, 404, { error: "Lead not found" });
+    const result = await applyReplyToLead({ db, lead, channel: "manual", text: "STOP (manual)", providerId: null, fromNumber: "", useAi: false });
+    await writeDbAndSync(db);
+    return json(res, 200, { ok: true, pausedCount: result.pausedCount });
   }
   return json(res, 404, { error: "Not found" });
 }
@@ -1297,6 +1391,8 @@ module.exports.findLeadIndex = findLeadIndex;
 module.exports.findLeadByPhone = findLeadByPhone;
 module.exports.normalizePhone = normalizePhone;
 module.exports.applyReplyToLead = applyReplyToLead;
+module.exports.applyRetryBackoff = applyRetryBackoff;
+module.exports.dueDateForStep = dueDateForStep;
 
 // Local dev / long-running mode: run the HTTP server + background worker.
 if (require.main === module) {
