@@ -1,8 +1,24 @@
-const https = require("https");
+const { httpJson } = require("./providerClients");
+
+const ANTHROPIC_MODEL_DEFAULT = "claude-sonnet-4-5";
 
 function clean(value, fallback) {
   const text = String(value || "").trim();
   return text || fallback;
+}
+
+function anthropicModel() {
+  return process.env.ANTHROPIC_MODEL || ANTHROPIC_MODEL_DEFAULT;
+}
+
+function callAnthropic(payload) {
+  return httpJson("https://api.anthropic.com/v1/messages", {
+    headers: {
+      "x-api-key": process.env.ANTHROPIC_API_KEY,
+      "anthropic-version": "2023-06-01"
+    },
+    body: payload
+  });
 }
 
 function inferTone(description) {
@@ -23,28 +39,6 @@ function inferGoal(description) {
 
 function has(value) {
   return Boolean(String(value || "").trim());
-}
-
-function requestJson(options, payload) {
-  return new Promise((resolve) => {
-    const req = https.request(options, (res) => {
-      const chunks = [];
-      res.on("data", (chunk) => chunks.push(chunk));
-      res.on("end", () => {
-        const raw = Buffer.concat(chunks).toString("utf8");
-        let json = {};
-        try {
-          json = raw ? JSON.parse(raw) : {};
-        } catch {
-          json = { raw };
-        }
-        resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, json });
-      });
-    });
-    req.on("error", (error) => resolve({ ok: false, json: { error: error.message } }));
-    req.write(JSON.stringify(payload));
-    req.end();
-  });
 }
 
 function normalizeAiCampaign(candidate, fallback) {
@@ -114,17 +108,8 @@ async function buildWithClaude(description, audience, offer, fallback) {
   ].join("\n");
 
   async function callClaude(temperature) {
-    return requestJson({
-      hostname: "api.anthropic.com",
-      path: "/v1/messages",
-      method: "POST",
-      headers: {
-        "x-api-key": process.env.ANTHROPIC_API_KEY,
-        "anthropic-version": "2023-06-01",
-        "content-type": "application/json"
-      }
-    }, {
-      model: process.env.ANTHROPIC_MODEL || "claude-sonnet-4-20250514",
+    return callAnthropic({
+      model: anthropicModel(),
       max_tokens: 2600,
       temperature,
       messages: [{ role: "user", content: prompt }]
@@ -169,17 +154,8 @@ async function rewriteActivityWithClaude({ channel, title, body, campaign, lead 
     `Lead context: ${lead ? `${lead.name || "Lead"} at ${lead.company || "Company"}` : "Generic lead"}`
   ].join("\n");
 
-  const result = await requestJson({
-    hostname: "api.anthropic.com",
-    path: "/v1/messages",
-    method: "POST",
-    headers: {
-      "x-api-key": process.env.ANTHROPIC_API_KEY,
-      "anthropic-version": "2023-06-01",
-      "content-type": "application/json"
-    }
-  }, {
-    model: process.env.ANTHROPIC_MODEL || "claude-sonnet-4-20250514",
+  const result = await callAnthropic({
+    model: anthropicModel(),
     max_tokens: 1600,
     temperature: 0.75,
     messages: [{ role: "user", content: prompt }]
@@ -239,17 +215,8 @@ async function generateStepWithClaude({ channel, instruction, campaign }) {
   ].join("\n");
 
   async function callClaude(temperature) {
-    return requestJson({
-      hostname: "api.anthropic.com",
-      path: "/v1/messages",
-      method: "POST",
-      headers: {
-        "x-api-key": process.env.ANTHROPIC_API_KEY,
-        "anthropic-version": "2023-06-01",
-        "content-type": "application/json"
-      }
-    }, {
-      model: process.env.ANTHROPIC_MODEL || "claude-sonnet-4-20250514",
+    return callAnthropic({
+      model: anthropicModel(),
       max_tokens: 1200,
       temperature,
       messages: [{ role: "user", content: prompt }]
@@ -423,4 +390,4 @@ function buildCampaignFast(description, audience, offer, desiredSteps = 12) {
   };
 }
 
-module.exports = { buildCampaign, buildCampaignFast, rewriteActivityWithClaude, generateStepWithClaude };
+module.exports = { buildCampaign, buildCampaignFast, rewriteActivityWithClaude, generateStepWithClaude, normalizeAiCampaign, tryJson };

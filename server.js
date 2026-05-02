@@ -1,8 +1,9 @@
-const http = require("http");
-const path = require("path");
-const fs = require("fs/promises");
-const { existsSync, mkdirSync, readFileSync } = require("fs");
-const { URL } = require("url");
+const http = require("node:http");
+const path = require("node:path");
+const fs = require("node:fs/promises");
+const crypto = require("node:crypto");
+const { existsSync, mkdirSync, readFileSync } = require("node:fs");
+const { URL } = require("node:url");
 const { buildCampaign, buildCampaignFast, rewriteActivityWithClaude, generateStepWithClaude } = require("./src/campaignEngine");
 const { ENV_KEYS, sendEmail, sendSms, startAiCall, getAiCall, listRetellAgents, listRetellPhoneNumbers, providerStatus } = require("./src/providerClients");
 
@@ -11,9 +12,13 @@ const ROOT = __dirname;
 const DATA_DIR = path.join(ROOT, "data");
 const DB_FILE = path.join(DATA_DIR, "crm.json");
 const PUBLIC_DIR = path.join(ROOT, "public");
+const MAX_JSON_BYTES = Number(process.env.MAX_JSON_BYTES || 1024 * 1024);
+const MAX_CSV_BYTES = Number(process.env.MAX_CSV_BYTES || 8 * 1024 * 1024);
 let convexClient = null;
 let convexApi = null;
 let lastQueueTick = { ranAt: null, processed: 0, syncedCalls: 0, error: "" };
+let queueTickRunning = false;
+const PUBLIC_API_PATHS = new Set(["/api/health", "/api/retell-webhook"]);
 
 loadEnv();
 // On serverless platforms (ex: Vercel), the code filesystem can be read-only.
@@ -341,24 +346,66 @@ function json(res, status, payload) {
   res.end(JSON.stringify(payload, null, 2));
 }
 
-async function body(req) {
+async function readLimited(req, maxBytes) {
   const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  const raw = Buffer.concat(chunks).toString("utf8");
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) {
+      const err = new Error(`Request body exceeds ${maxBytes} bytes.`);
+      err.statusCode = 413;
+      throw err;
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function body(req) {
+  const raw = (await readLimited(req, MAX_JSON_BYTES)).toString("utf8");
   if (!raw) return {};
   try {
     return JSON.parse(raw);
-  } catch (error) {
+  } catch {
     const err = new Error("Request body must be valid JSON.");
     err.statusCode = 400;
     throw err;
   }
 }
 
-async function rawBody(req) {
-  const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  return Buffer.concat(chunks).toString("utf8");
+async function rawBody(req, maxBytes = MAX_CSV_BYTES) {
+  return (await readLimited(req, maxBytes)).toString("utf8");
+}
+
+function timingSafeEqualStr(a, b) {
+  const ab = Buffer.from(String(a || ""), "utf8");
+  const bb = Buffer.from(String(b || ""), "utf8");
+  if (ab.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ab, bb);
+}
+
+function checkApiAuth(req, url) {
+  const token = String(process.env.API_AUTH_TOKEN || "").trim();
+  if (!token) return true; // auth disabled when no token configured
+  if (PUBLIC_API_PATHS.has(url.pathname)) return true;
+  const header = String(req.headers["authorization"] || "");
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  if (!match) return false;
+  return timingSafeEqualStr(match[1].trim(), token);
+}
+
+function verifyRetellSignature(req, rawBuf) {
+  const secret = String(process.env.RETELL_WEBHOOK_SECRET || "").trim();
+  if (!secret) return true; // verification disabled when no secret configured
+  const sig = String(req.headers["x-retell-signature"] || req.headers["retell-signature"] || "").trim();
+  if (!sig) return false;
+  const expected = crypto.createHmac("sha256", secret).update(rawBuf).digest("hex");
+  const sigClean = sig.replace(/^sha256=/i, "");
+  try {
+    return crypto.timingSafeEqual(Buffer.from(sigClean, "hex"), Buffer.from(expected, "hex"));
+  } catch {
+    return false;
+  }
 }
 
 function parseCsv(text) {
@@ -818,11 +865,7 @@ async function handleApi(req, res, url) {
     return json(res, 200, await saveEnvSettings(await body(req)));
   }
   if (req.method === "GET" && url.pathname === "/api/crm") {
-    const db = await readDb();
-    await syncRetellCallStatuses(db);
-    await processQueuedActivities(db);
-    await writeDbAndSync(db);
-    return json(res, 200, db);
+    return json(res, 200, await readDb());
   }
   if (req.method === "GET" && url.pathname === "/api/activities") {
     const limit = Math.min(200, Math.max(10, Number(url.searchParams.get("limit") || 50)));
@@ -986,7 +1029,11 @@ async function handleApi(req, res, url) {
     return json(res, 201, await startSingleCall(await body(req)));
   }
   if (req.method === "POST" && url.pathname === "/api/retell-webhook") {
-    const event = await body(req);
+    const rawBuf = await readLimited(req, MAX_JSON_BYTES);
+    if (!verifyRetellSignature(req, rawBuf)) return json(res, 401, { error: "Invalid webhook signature." });
+    let event = {};
+    try { event = rawBuf.length ? JSON.parse(rawBuf.toString("utf8")) : {}; }
+    catch { return json(res, 400, { error: "Webhook body must be valid JSON." }); }
     const db = await readDb();
     const callId = event.call_id || event.callId || (event.call && (event.call.call_id || event.call.callId));
     const transcript = event.transcript || event.transcript_with_tool_calls || event.call_transcript || "";
@@ -1048,6 +1095,8 @@ async function serveStatic(req, res, url) {
 }
 
 async function queueTick() {
+  if (queueTickRunning) return;
+  queueTickRunning = true;
   try {
     const db = await readDb();
     const processed = await processQueuedActivities(db);
@@ -1061,13 +1110,21 @@ async function queueTick() {
   } catch (error) {
     lastQueueTick = { ranAt: new Date().toISOString(), processed: 0, syncedCalls: 0, error: error.message || "Queue error" };
     console.error("Queue processing failed", error.message);
+  } finally {
+    queueTickRunning = false;
   }
 }
 
 async function handler(req, res) {
-  const url = new URL(req.url, `http://${req.headers.host}`);
+  const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  res.setHeader("x-content-type-options", "nosniff");
+  res.setHeader("referrer-policy", "no-referrer");
+  res.setHeader("x-frame-options", "DENY");
   try {
-    if (url.pathname.startsWith("/api/")) return await handleApi(req, res, url);
+    if (url.pathname.startsWith("/api/")) {
+      if (!checkApiAuth(req, url)) return json(res, 401, { error: "Unauthorized" });
+      return await handleApi(req, res, url);
+    }
     await serveStatic(req, res, url);
   } catch (error) {
     json(res, error.statusCode || 500, { error: error.message || "Server error" });
@@ -1076,6 +1133,14 @@ async function handler(req, res) {
 
 // Vercel (@vercel/node) expects a request handler export.
 module.exports = handler;
+module.exports.handler = handler;
+module.exports.parseCsv = parseCsv;
+module.exports.csvRowsToLeads = csvRowsToLeads;
+module.exports.validateCampaignSteps = validateCampaignSteps;
+module.exports.extractEmail = extractEmail;
+module.exports.normalizeLead = normalizeLead;
+module.exports.dueDateForStep = dueDateForStep;
+module.exports.findLeadIndex = findLeadIndex;
 
 // Local dev / long-running mode: run the HTTP server + background worker.
 if (require.main === module) {
