@@ -42,6 +42,50 @@ describe("normalizedType()", () => {
   });
 });
 
+describe("buildThread() - call artifacts", () => {
+  it("surfaces recording, transcript, summary, and duration on call entries", () => {
+    const db = {
+      activities: [{
+        id: "call_1", leadId: "L", channel: "call", status: "ended",
+        provider: "retell", providerId: "ret_xxx",
+        recordingUrl: "https://retell/rec.mp3",
+        callLogUrl: "https://retell/log",
+        transcript: "Agent: hi\nUser: hey",
+        transcriptTurns: [{ role: "agent", text: "hi" }, { role: "user", text: "hey" }],
+        callSummary: "Lead asked about pricing",
+        userSentiment: "Positive",
+        callSuccessful: true,
+        inVoicemail: false,
+        callDurationMs: 47000,
+        callStartedAt: "2026-01-01T10:00:00Z",
+        callEndedAt: "2026-01-01T10:00:47Z",
+        disconnectionReason: "user_hangup",
+        createdAt: "2026-01-01T10:00:00Z"
+      }]
+    };
+    const t = buildThread(db, "L");
+    expect(t).toHaveLength(1);
+    const e = t[0];
+    expect(e.recordingUrl).toBe("https://retell/rec.mp3");
+    expect(e.transcript).toBe("Agent: hi\nUser: hey");
+    expect(e.transcriptTurns).toHaveLength(2);
+    expect(e.callSummary).toBe("Lead asked about pricing");
+    expect(e.userSentiment).toBe("Positive");
+    expect(e.callSuccessful).toBe(true);
+    expect(e.inVoicemail).toBe(false);
+    expect(e.callDurationMs).toBe(47000);
+    expect(e.disconnectionReason).toBe("user_hangup");
+  });
+
+  it("omits call-artifact keys on non-call activities", () => {
+    const db = { activities: [{ id: "sms_1", leadId: "L", channel: "sms", status: "sent", createdAt: "2026-01-01T00:00:00Z" }] };
+    const e = buildThread(db, "L")[0];
+    expect(e.recordingUrl).toBeUndefined();
+    expect(e.transcript).toBeUndefined();
+    expect(e.callSummary).toBeUndefined();
+  });
+});
+
 describe("buildThread()", () => {
   it("returns only the requested lead's activities, oldest first", () => {
     const t = buildThread(baseDb(), "L");

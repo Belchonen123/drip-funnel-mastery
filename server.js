@@ -1037,6 +1037,31 @@ async function syncRetellCallStatuses(db) {
         call.to_number ? `To: ${call.to_number}.` : "",
         call.call_analysis && call.call_analysis.call_summary ? `Summary: ${call.call_analysis.call_summary}` : ""
       ].filter(Boolean).join(" ");
+      // Persist call artifacts so they survive the sync and the lead
+      // history tab can play/read them later. All optional - Retell
+      // populates these only after the call ends.
+      if (call.recording_url) activity.recordingUrl = call.recording_url;
+      if (call.public_log_url) activity.callLogUrl = call.public_log_url;
+      if (call.transcript) activity.transcript = String(call.transcript).slice(0, 50_000);
+      if (Array.isArray(call.transcript_object)) {
+        // Compact form: [{role: "user"|"agent", text: "..."}]
+        activity.transcriptTurns = call.transcript_object
+          .map((t) => ({ role: t.role || t.speaker || "", text: String(t.content || t.text || "").slice(0, 4000) }))
+          .filter((t) => t.text)
+          .slice(0, 200);
+      }
+      if (call.call_analysis) {
+        if (call.call_analysis.call_summary) activity.callSummary = String(call.call_analysis.call_summary).slice(0, 2000);
+        if (call.call_analysis.user_sentiment) activity.userSentiment = String(call.call_analysis.user_sentiment);
+        if (typeof call.call_analysis.call_successful === "boolean") activity.callSuccessful = call.call_analysis.call_successful;
+        if (call.call_analysis.in_voicemail !== undefined) activity.inVoicemail = Boolean(call.call_analysis.in_voicemail);
+      }
+      if (call.start_timestamp) activity.callStartedAt = new Date(call.start_timestamp).toISOString();
+      if (call.end_timestamp) activity.callEndedAt = new Date(call.end_timestamp).toISOString();
+      if (call.start_timestamp && call.end_timestamp) {
+        activity.callDurationMs = Math.max(0, Number(call.end_timestamp) - Number(call.start_timestamp));
+      }
+      if (call.disconnection_reason) activity.disconnectionReason = String(call.disconnection_reason);
     } else if (activity.status === "not_connected") {
       call = {
         call_status: "not_connected",
