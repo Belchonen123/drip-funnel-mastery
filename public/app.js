@@ -1,0 +1,1080 @@
+const state = {
+  leads: [],
+  lastCampaign: null,
+  lastPlanSignature: "",
+  planSteps: [],
+  planEditMode: false,
+  templates: [],
+  leadMode: "bulk"
+};
+
+const $ = (selector) => document.querySelector(selector);
+
+function escapeHtml(value) {
+  return String(value || "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+function lineBreaks(value) {
+  return escapeHtml(value).replaceAll("\n", "<br>");
+}
+
+function leadTemplate(lead = {}) {
+  const template = $("#leadTemplate").content.cloneNode(true);
+  const row = template.querySelector(".lead-row");
+  row.querySelector('[data-field="name"]').value = lead.name || "";
+  row.querySelector('[data-field="company"]').value = lead.company || "";
+  row.querySelector('[data-field="email"]').value = lead.email || "";
+  row.querySelector('[data-field="phone"]').value = lead.phone || "";
+  row.querySelector("button").addEventListener("click", () => {
+    row.remove();
+    if (!$("#leadList").children.length) addLead();
+  });
+  return row;
+}
+
+function addLead(lead) {
+  $("#leadList").appendChild(leadTemplate(lead));
+}
+
+function ensureSingleLeadRow() {
+  const current = collectLeads();
+  $("#leadList").innerHTML = "";
+  addLead(current[0] || {});
+}
+
+function setLeadMode(mode) {
+  state.leadMode = mode === "single" ? "single" : "bulk";
+  const bulk = state.leadMode === "bulk";
+  $("#leadModeBulk").classList.toggle("is-active", bulk);
+  $("#leadModeBulk").setAttribute("aria-selected", bulk ? "true" : "false");
+  $("#leadModeSingle").classList.toggle("is-active", !bulk);
+  $("#leadModeSingle").setAttribute("aria-selected", !bulk ? "true" : "false");
+  $("#addLead").disabled = !bulk;
+  const csv = document.querySelector(".csv-import");
+  if (csv) csv.classList.toggle("hidden", !bulk);
+  if (!bulk) ensureSingleLeadRow();
+}
+
+function collectLeads() {
+  return [...$("#leadList").children].map((row) => ({
+    name: row.querySelector('[data-field="name"]').value,
+    company: row.querySelector('[data-field="company"]').value,
+    email: row.querySelector('[data-field="email"]').value,
+    phone: row.querySelector('[data-field="phone"]').value
+  })).filter((lead) => lead.name || lead.company || lead.email || lead.phone);
+}
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let quoted = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    const next = text[index + 1];
+    if (char === '"' && quoted && next === '"') {
+      cell += '"';
+      index += 1;
+    } else if (char === '"') {
+      quoted = !quoted;
+    } else if (char === "," && !quoted) {
+      row.push(cell.trim());
+      cell = "";
+    } else if ((char === "\n" || char === "\r") && !quoted) {
+      if (char === "\r" && next === "\n") index += 1;
+      row.push(cell.trim());
+      if (row.some(Boolean)) rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += char;
+    }
+  }
+  row.push(cell.trim());
+  if (row.some(Boolean)) rows.push(row);
+  return rows;
+}
+
+function normalizeHeader(value) {
+  return String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function headerIndex(headers, names) {
+  const normalized = headers.map(normalizeHeader);
+  return normalized.findIndex((header) => names.includes(header));
+}
+
+function rowsToLeads(rows) {
+  if (rows.length < 2) return [];
+  const headers = rows[0];
+  const indexes = {
+    name: headerIndex(headers, ["name", "fullname", "leadname", "contact", "contactname"]),
+    company: headerIndex(headers, ["company", "business", "organization", "org"]),
+    email: headerIndex(headers, ["email", "emailaddress", "mail"]),
+    phone: headerIndex(headers, ["phone", "phonenumber", "mobile", "cell", "telephone"])
+  };
+  return rows.slice(1).map((row, index) => ({
+    name: indexes.name >= 0 ? row[indexes.name] : `Lead ${index + 1}`,
+    company: indexes.company >= 0 ? row[indexes.company] : "",
+    email: indexes.email >= 0 ? row[indexes.email] : "",
+    phone: indexes.phone >= 0 ? row[indexes.phone] : ""
+  })).filter((lead) => lead.name || lead.company || lead.email || lead.phone);
+}
+
+function importLeads(leads) {
+  const existing = collectLeads();
+  const byKey = new Map();
+  for (const lead of [...existing, ...leads]) {
+    const key = (lead.email || lead.phone || `${lead.name}-${lead.company}`).toLowerCase();
+    if (!key.trim()) continue;
+    byKey.set(key, lead);
+  }
+  $("#leadList").innerHTML = "";
+  for (const lead of byKey.values()) addLead(lead);
+  if (!$("#leadList").children.length) addLead();
+  $("#csvImportNote").textContent = `Imported ${leads.length} rows. ${byKey.size} unique leads are staged. Nothing sends until Launch (then each lead gets queued touches and the server runs the drip in the background).`;
+}
+
+function badge(channel) {
+  return `<span class="badge ${escapeHtml(channel)}">${escapeHtml(channel)}</span>`;
+}
+
+function renderStatus(status) {
+  $("#providerStatus").innerHTML = Object.entries(status).map(([key, value]) => (
+    `<span class="status-pill ${value.ready ? "live" : "blocked"}"><strong>${escapeHtml(key)}</strong> ${escapeHtml(value.status)}</span>`
+  )).join("");
+}
+
+function applySettings(settings) {
+  renderStatus(settings.status);
+  const ready = Object.entries(settings.status || {})
+    .map(([key, value]) => `${key}: ${value.ready ? "live" : "needs setup"}`)
+    .join(" / ");
+  $("#settingsSummary").textContent = ready || "Provider status unavailable.";
+  const values = settings.publicValues || {};
+  for (const [key, value] of Object.entries(values)) {
+    const input = document.getElementById(key);
+    if (input) input.value = value || "";
+  }
+  const configured = settings.configured || {};
+  for (const key of ["RESEND_API_KEY", "ANTHROPIC_API_KEY", "TELNYX_API_KEY", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "RETELL_API_KEY", "CONVEX_DEPLOY_KEY"]) {
+    const input = document.getElementById(key);
+    if (input && configured[key]) input.placeholder = "Configured - leave blank to keep";
+  }
+  const missing = Object.entries(settings.status)
+    .filter(([, value]) => !value.ready)
+    .map(([key, value]) => `${key}: ${value.missing.join(", ")}`);
+  $("#settingsNote").textContent = missing.length
+    ? `Missing setup - ${missing.join(" | ")}`
+    : "All live channels are connected. Launching a campaign will contact real leads.";
+}
+
+function renderCampaign(campaign, activities = []) {
+  if (!campaign) return;
+  state.lastCampaign = campaign;
+  state.lastPlanSignature = briefSignature();
+  state.planSteps = (campaign.steps || []).map((step) => ({
+    channel: step.channel,
+    title: step.title,
+    when: step.when,
+    delayMinutes: Number(step.delayMinutes || 0),
+    subject: step.subject || "",
+    body: step.body || "",
+    html: step.html || ""
+  }));
+  $("#campaignName").textContent = campaign.name;
+  $("#campaignSummary").textContent = `${campaign.summary}${campaign.generatedBy ? ` Generated by ${campaign.generatedBy}.` : ""}`;
+  renderTouchMap();
+
+  if (activities.length) {
+    $("#activityFeed").innerHTML = activities.map(activityMarkup).join("") + $("#activityFeed").innerHTML;
+  }
+}
+
+function renderTouchMap() {
+  if (!state.planSteps.length) {
+    $("#touchMap").innerHTML = "";
+    return;
+  }
+  if (!state.planEditMode) {
+    $("#touchMap").innerHTML = state.planSteps.map((step, index) => `
+      <article class="touch" data-step-index="${index}">
+        ${badge(step.channel)}
+        <div>
+          <h3>${escapeHtml(step.title)}</h3>
+          <p><strong>${escapeHtml(step.when)}</strong></p>
+          ${step.channel === "email" && step.subject ? `<p><strong>Subject:</strong> ${escapeHtml(step.subject)}</p>` : ""}
+          <p>${lineBreaks(step.body)}</p>
+          <div class="touch-tools">
+            <button class="secondary mini" type="button" data-action="ai">Generate with AI</button>
+          </div>
+        </div>
+      </article>
+    `).join("");
+    bindTouchMap();
+    return;
+  }
+
+  const campaign = state.lastCampaign || { name: "Custom drip", goal: "", tone: "", summary: "" };
+  const meta = `
+    <article class="touch touch-meta" data-campaign-meta="true">
+      <span class="badge crm">plan</span>
+      <div>
+        <div class="field-grid">
+          <label>
+            Campaign name
+            <input data-campaign-field="name" value="${escapeHtml(campaign.name || "")}">
+          </label>
+          <label>
+            Goal
+            <input data-campaign-field="goal" value="${escapeHtml(campaign.goal || "")}">
+          </label>
+        </div>
+        <div class="field-grid">
+          <label>
+            Tone
+            <input data-campaign-field="tone" value="${escapeHtml(campaign.tone || "")}">
+          </label>
+          <label>
+            Summary
+            <input data-campaign-field="summary" value="${escapeHtml(campaign.summary || "")}">
+          </label>
+        </div>
+      </div>
+    </article>
+  `;
+
+  $("#touchMap").innerHTML = meta + state.planSteps.map((step, index) => {
+    const isEmail = step.channel === "email";
+    return `
+    <article class="touch" data-step-index="${index}">
+      ${badge(step.channel)}
+      <div>
+        <div class="field-grid">
+          <label>
+            Channel
+            <select data-field="channel">
+              <option value="call" ${step.channel === "call" ? "selected" : ""}>call</option>
+              <option value="sms" ${step.channel === "sms" ? "selected" : ""}>sms</option>
+              <option value="email" ${step.channel === "email" ? "selected" : ""}>email</option>
+            </select>
+          </label>
+          <label>
+            Delay (minutes)
+            <input data-field="delayMinutes" type="number" min="0" value="${escapeHtml(step.delayMinutes)}">
+          </label>
+        </div>
+        <label>
+          Title
+          <input data-field="title" value="${escapeHtml(step.title)}">
+        </label>
+        <label>
+          Timing label
+          <input data-field="when" value="${escapeHtml(step.when)}">
+        </label>
+        ${isEmail ? `
+          <label>
+            Subject
+            <input data-field="subject" value="${escapeHtml(step.subject)}">
+          </label>
+        ` : ""}
+        <label>
+          Content
+          <textarea data-field="body" rows="5">${escapeHtml(step.body)}</textarea>
+        </label>
+        ${isEmail ? `
+          <label>
+            Email HTML
+            <textarea data-field="html" rows="6">${escapeHtml(step.html)}</textarea>
+          </label>
+        ` : ""}
+        <div class="touch-tools">
+          <button class="secondary mini" type="button" data-action="up">Up</button>
+          <button class="secondary mini" type="button" data-action="down">Down</button>
+          <button class="secondary mini" type="button" data-action="duplicate">Duplicate</button>
+          <button class="secondary mini" type="button" data-action="remove">Remove</button>
+          <button class="secondary mini" type="button" data-action="ai">Generate with AI</button>
+        </div>
+      </div>
+    </article>
+    `;
+  }).join("");
+  bindTouchMap();
+}
+
+function bindTouchMap() {
+  document.querySelectorAll("[data-campaign-meta=\"true\"] [data-campaign-field]").forEach((input) => {
+    const field = input.dataset.campaignField;
+    input.addEventListener("input", () => {
+      if (!state.lastCampaign) state.lastCampaign = { name: "", goal: "", tone: "", summary: "" };
+      state.lastCampaign[field] = input.value;
+      if (field === "name") $("#campaignName").textContent = input.value || "Custom drip";
+      if (field === "summary") {
+        const summary = input.value || "";
+        $("#campaignSummary").textContent = `${summary}${state.lastCampaign.generatedBy ? ` Generated by ${state.lastCampaign.generatedBy}.` : ""}`;
+      }
+    });
+  });
+
+  document.querySelectorAll("[data-step-index]").forEach((node) => {
+    const index = Number(node.dataset.stepIndex);
+    node.querySelectorAll("[data-field]").forEach((input) => {
+      const field = input.dataset.field;
+      if (input.tagName === "SELECT") {
+        input.addEventListener("change", () => {
+          state.planSteps[index][field] = input.value;
+          if (input.value !== "email") {
+            state.planSteps[index].subject = "";
+            state.planSteps[index].html = "";
+          }
+          renderTouchMap();
+        });
+        return;
+      }
+      input.addEventListener("input", () => {
+        const value = input.value;
+        state.planSteps[index][field] = field === "delayMinutes" ? Number(value || 0) : value;
+      });
+    });
+    node.querySelectorAll("[data-action]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const action = btn.dataset.action;
+        if (action === "up" && index > 0) {
+          const temp = state.planSteps[index - 1];
+          state.planSteps[index - 1] = state.planSteps[index];
+          state.planSteps[index] = temp;
+          renderTouchMap();
+          return;
+        }
+        if (action === "down" && index < state.planSteps.length - 1) {
+          const temp = state.planSteps[index + 1];
+          state.planSteps[index + 1] = state.planSteps[index];
+          state.planSteps[index] = temp;
+          renderTouchMap();
+          return;
+        }
+        if (action === "duplicate") {
+          state.planSteps.splice(index + 1, 0, { ...state.planSteps[index] });
+          renderTouchMap();
+          return;
+        }
+        if (action === "remove") {
+          state.planSteps.splice(index, 1);
+          renderTouchMap();
+          return;
+        }
+        if (action === "ai") {
+          await aiGenerateStep(index, btn);
+        }
+      });
+    });
+  });
+}
+
+async function aiGenerateStep(index, button, instructionOverride = "") {
+  const step = state.planSteps[index];
+  const instruction = instructionOverride
+    ? String(instructionOverride)
+    : prompt("Give one sentence for what this node should say/do. For email, it will generate subject + HTML too.", step.title || "");
+  if (!instruction) return;
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = "Generating";
+  try {
+    const brief = currentBrief();
+    const result = await api("/api/campaigns/step-generate", {
+      method: "POST",
+      body: JSON.stringify({
+        channel: step.channel,
+        instruction,
+        description: brief.description,
+        audience: brief.audience,
+        offer: brief.offer
+      })
+    });
+    step.title = result.step.title || step.title;
+    step.delayMinutes = Number(result.step.delayMinutes || step.delayMinutes || 0);
+    step.when = step.delayMinutes === 0 ? "Launch wave - immediately" : step.when;
+    step.body = result.step.body || step.body;
+    if (step.channel === "email") {
+      step.subject = result.step.subject || step.subject;
+      step.html = result.step.html || step.html;
+    }
+    renderTouchMap();
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+}
+
+function activityMarkup(activity) {
+  return `
+    <article class="activity" data-activity-id="${escapeHtml(activity.id)}" tabindex="0" title="Edit touch">
+      ${badge(activity.channel)}
+      <div>
+        <h3>${escapeHtml(activity.title)}</h3>
+        <p>${lineBreaks(activity.detail || activity.body)}</p>
+      </div>
+      <span class="activity-status">${escapeHtml(activity.status)}</span>
+    </article>
+  `;
+}
+
+function renderCrm(db) {
+  $("#crmLeads").innerHTML = (db.leads || []).map((lead) => `
+    <article class="crm-card" data-lead-id="${escapeHtml(lead.id)}" tabindex="0" title="Edit lead">
+      <h3>${escapeHtml(lead.name)}</h3>
+      <p>${escapeHtml(lead.company)}</p>
+      <div class="metric-row">
+        <span>${escapeHtml(lead.stage)}</span>
+        <span>Score ${escapeHtml(lead.score)}</span>
+        <span>${escapeHtml(lead.nextAction || "No next action")}</span>
+        ${lead.owner ? `<span>${escapeHtml(lead.owner)}</span>` : ""}
+        ${lead.source ? `<span>${escapeHtml(lead.source)}</span>` : ""}
+      </div>
+      ${Array.isArray(lead.tags) && lead.tags.length ? `<div class="metric-row">${lead.tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div>` : ""}
+      <p>${escapeHtml(lead.email || "No email")} / ${escapeHtml(lead.phone || "No phone")}</p>
+      ${lead.notes ? `<p>${escapeHtml(lead.notes)}</p>` : ""}
+    </article>
+  `).join("") || `<p>No leads yet.</p>`;
+  bindLeadClicks();
+
+  $("#activityFeed").innerHTML = (db.activities || []).slice(0, 40).map(activityMarkup).join("") || `<p>No activity yet.</p>`;
+  bindActivityClicks();
+}
+
+function bindLeadClicks() {
+  document.querySelectorAll("[data-lead-id]").forEach((item) => {
+    item.addEventListener("click", () => openLeadEditor(item.dataset.leadId));
+    item.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") openLeadEditor(item.dataset.leadId);
+    });
+  });
+}
+
+async function openLeadEditor(leadId) {
+  const lead = await api(`/api/leads/${encodeURIComponent(leadId)}`);
+  $("#leadEditorId").value = lead.id;
+  $("#leadEditorName").value = lead.name || "";
+  $("#leadEditorCompany").value = lead.company || "";
+  $("#leadEditorEmail").value = lead.email || "";
+  $("#leadEditorPhone").value = lead.phone || "";
+  $("#leadEditorStage").value = lead.stage || "New";
+  $("#leadEditorScore").value = lead.score || 0;
+  $("#leadEditorSource").value = lead.source || "";
+  $("#leadEditorOwner").value = lead.owner || "";
+  $("#leadEditorTags").value = (lead.tags || []).join(", ");
+  $("#leadEditorNextAction").value = lead.nextAction || "";
+  $("#leadEditorNotes").value = lead.notes || "";
+  $("#leadModal").classList.remove("hidden");
+}
+
+function closeLeadEditor() {
+  $("#leadModal").classList.add("hidden");
+}
+
+function bindActivityClicks() {
+  document.querySelectorAll("[data-activity-id]").forEach((item) => {
+    item.addEventListener("click", () => openActivityEditor(item.dataset.activityId));
+    item.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") openActivityEditor(item.dataset.activityId);
+    });
+  });
+}
+
+function setEditorVisibility(channel) {
+  const isEmail = channel === "email";
+  $("#editorSubjectWrap").classList.toggle("hidden", !isEmail);
+  $("#editorHtmlWrap").classList.toggle("hidden", !isEmail);
+}
+
+async function openActivityEditor(activityId) {
+  const activity = await api(`/api/activities/${encodeURIComponent(activityId)}`);
+  $("#editorId").value = activity.id;
+  $("#editorChannel").textContent = `${activity.channel} / ${activity.status}`;
+  $("#editorTitle").value = activity.title || "";
+  $("#editorScheduledFor").value = activity.scheduledFor || "";
+  $("#editorSubject").value = activity.subject || "";
+  $("#editorBody").value = activity.body || "";
+  $("#editorHtml").value = activity.html || "";
+  $("#editorNote").textContent = activity.detail || "Edit this touch before it runs.";
+  setEditorVisibility(activity.channel);
+  $("#activityModal").classList.remove("hidden");
+  if (shouldAutoGenerate(activity)) {
+    $("#editorNote").textContent = "Generating AI copy for this older queued touch...";
+    await rewriteCurrentActivity($("#rewriteActivityTop"));
+  }
+}
+
+function closeActivityEditor() {
+  $("#activityModal").classList.add("hidden");
+}
+
+function shouldAutoGenerate(activity) {
+  if (!["queued", "waiting_email", "paused_call_not_connected", "failed", "blocked"].includes(activity.status)) return false;
+  const body = String(activity.body || "");
+  const html = String(activity.html || "");
+  if (activity.channel === "email" && (!activity.subject || !html || html.trim() === "<div>...</div>")) return true;
+  return /turn cold interest|quick idea|close the loop|simple path/i.test(body);
+}
+
+async function rewriteCurrentActivity(button) {
+  const id = $("#editorId").value;
+  if (!id) return;
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = "Generating";
+  try {
+    const activity = await api(`/api/activities/${encodeURIComponent(id)}/rewrite`, { method: "POST" });
+    $("#editorChannel").textContent = `${activity.channel} / ${activity.status}`;
+    $("#editorTitle").value = activity.title || "";
+    $("#editorScheduledFor").value = activity.scheduledFor || "";
+    $("#editorSubject").value = activity.subject || "";
+    $("#editorBody").value = activity.body || "";
+    $("#editorHtml").value = activity.html || "";
+    $("#editorNote").textContent = activity.detail || "AI rewrite ready.";
+    await refreshCrm();
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    headers: { "content-type": "application/json" },
+    ...options
+  });
+  const json = await response.json();
+  if (!response.ok) throw new Error(json.error || "Request failed.");
+  return json;
+}
+
+async function refreshCrm() {
+  const db = await api("/api/crm");
+  renderCrm(db);
+  loadTemplates();
+}
+
+function currentBrief() {
+  return {
+    description: $("#description").value,
+    audience: $("#audience").value,
+    offer: $("#offer").value
+  };
+}
+
+function briefSignature() {
+  const brief = currentBrief();
+  return JSON.stringify({
+    description: brief.description.trim(),
+    audience: brief.audience.trim(),
+    offer: brief.offer.trim()
+  });
+}
+
+function markPlanStale() {
+  if (!state.lastCampaign) return;
+  if (state.lastPlanSignature === briefSignature()) return;
+  $("#campaignName").textContent = "Plan needs regeneration";
+  $("#campaignSummary").textContent = "The campaign brief changed. Generate a fresh plan so every call, SMS, and email follows the current prompt.";
+  $("#touchMap").innerHTML = "";
+  state.lastCampaign = null;
+  state.lastPlanSignature = "";
+  state.planSteps = [];
+}
+
+function toast(message, type = "info") {
+  const id = "toast";
+  let node = document.getElementById(id);
+  if (!node) {
+    node = document.createElement("div");
+    node.id = id;
+    node.className = "toast hidden";
+    document.body.appendChild(node);
+  }
+  node.className = `toast ${type}`;
+  node.textContent = message;
+  node.classList.remove("hidden");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => node.classList.add("hidden"), 3200);
+}
+
+async function generatePromptPlan(button) {
+  const brief = currentBrief();
+  if (!brief.description.trim()) {
+    alert("Describe the campaign first so the AI can generate the call, SMS, and email flow.");
+    return null;
+  }
+  const original = button ? button.innerHTML : "";
+  if (button) {
+    button.disabled = true;
+    button.classList.add("is-loading");
+    button.setAttribute("aria-busy", "true");
+    button.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span> Generating`;
+  }
+  try {
+    toast("Generating plan...", "info");
+    const result = await api("/api/campaigns/preview", {
+      method: "POST",
+      body: JSON.stringify(brief)
+    });
+    renderStatus(result.status);
+    renderCampaign(result.campaign);
+    toast("Plan generated. Review the Touch map, then launch.", "success");
+    return result.campaign;
+  } catch (error) {
+    alert(error.message);
+    toast("Plan failed to generate. Check provider setup and try again.", "error");
+    return null;
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+      button.removeAttribute("aria-busy");
+      button.innerHTML = original;
+    }
+  }
+}
+
+async function loadSettings() {
+  const settings = await api("/api/settings");
+  applySettings(settings);
+}
+
+async function loadAgents() {
+  const result = await api("/api/retell-agents");
+  const select = $("#retellAgent");
+  if (!result.agents || !result.agents.length) {
+    select.innerHTML = `<option value="">No published Retell agents found</option>`;
+    $("#agentWrap").classList.remove("hidden");
+    return;
+  }
+  select.innerHTML = `<option value="">Use Retell phone-number default (recommended)</option>` + result.agents.map((agent) => (
+    `<option value="${escapeHtml(agent.id)}">${escapeHtml(agent.name)} (${escapeHtml(agent.status)})</option>`
+  )).join("");
+  $("#agentWrap").classList.remove("hidden");
+}
+
+async function loadTemplates() {
+  try {
+    const db = await api("/api/crm/raw");
+    const campaigns = Array.isArray(db.campaigns) ? db.campaigns : [];
+    state.templates = campaigns.slice(0, 50);
+    const select = $("#campaignTemplate");
+    const current = select.value || "";
+    select.innerHTML = `<option value="">Generate from prompt (recommended)</option>` + state.templates.map((c) => (
+      `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name || "Campaign")} (${escapeHtml(c.status || "saved")})</option>`
+    )).join("");
+    if (current) select.value = current;
+  } catch {
+    // Non-fatal: template picker is optional.
+  }
+}
+
+function applyTemplate(templateId) {
+  const campaign = state.templates.find((c) => c.id === templateId);
+  if (!campaign) return;
+  renderCampaign(campaign);
+  state.planEditMode = true;
+  $("#togglePlanEdit").textContent = "Done editing";
+}
+
+async function boot() {
+  addLead();
+  const health = await api("/api/health");
+  renderStatus(health.status);
+  await Promise.allSettled([refreshCrm(), loadAgents(), loadSettings(), loadTemplates()]);
+  setLeadMode("bulk");
+}
+
+$("#addLead").addEventListener("click", () => addLead());
+$("#leadModeBulk").addEventListener("click", () => setLeadMode("bulk"));
+$("#leadModeSingle").addEventListener("click", () => setLeadMode("single"));
+$("#refreshCrm").addEventListener("click", refreshCrm);
+$("#closeEditor").addEventListener("click", closeActivityEditor);
+$("#closeLeadEditor").addEventListener("click", closeLeadEditor);
+$("#rewriteActivityTop").addEventListener("click", () => rewriteCurrentActivity($("#rewriteActivityTop")));
+$("#toggleSettings").addEventListener("click", () => {
+  const panel = $("#settingsForm");
+  const collapsed = panel.classList.toggle("is-collapsed");
+  $("#toggleSettings").textContent = collapsed ? "Expand" : "Collapse";
+});
+$("#clearLeads").addEventListener("click", () => {
+  $("#leadList").innerHTML = "";
+  addLead();
+  $("#csvImportNote").textContent = "Lead intake cleared. Import a CSV or add leads manually.";
+});
+
+$("#loadFromCrm").addEventListener("click", async () => {
+  try {
+    const db = await api("/api/crm/raw");
+    const leads = Array.isArray(db.leads) ? db.leads : [];
+    // Keep this focused on active leads; user can still edit after import.
+    const active = leads.filter((l) => !["Won", "Lost"].includes(String(l.stage || ""))).slice(0, 500);
+    importLeads(active.map((l) => ({ name: l.name, company: l.company, email: l.email, phone: l.phone })));
+    setLeadMode("bulk");
+  } catch (error) {
+    alert(error.message);
+  }
+});
+
+$("#testSingle").addEventListener("click", async () => {
+  setLeadMode("single");
+  const leads = collectLeads();
+  const lead = leads[0];
+  if (!lead || !lead.phone) {
+    alert("Add a phone number for the test lead first.");
+    return;
+  }
+  const confirmed = confirm("Run the immediate call + SMS + email wave for this one lead now? (This is a live send.)");
+  if (!confirmed) return;
+  const brief = currentBrief();
+  const button = $("#testSingle");
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = "Testing";
+  try {
+    // Generate a plan if none exists, then use the first-wave steps (delayMinutes 0).
+    if (state.lastPlanSignature !== briefSignature()) {
+      const generated = await generatePromptPlan($("#previewCampaign"));
+      if (!generated) return;
+    }
+    const firstWave = (state.planSteps || []).filter((s) => Number(s.delayMinutes || 0) === 0);
+    const byChannel = (ch) => firstWave.find((s) => s.channel === ch);
+    const call = byChannel("call");
+    const sms = byChannel("sms");
+    const email = byChannel("email");
+    if (!call || !sms || !email) {
+      alert("Your plan must include call, sms, and email in the immediate wave (delayMinutes 0).");
+      return;
+    }
+
+    // Launch a tiny "immediate wave only" campaign for a single lead (no drip sequence).
+    await api("/api/campaigns", {
+      method: "POST",
+      body: JSON.stringify({
+        description: brief.description,
+        audience: brief.audience,
+        offer: brief.offer,
+        retellAgentId: $("#retellAgent").value,
+        campaign: state.lastCampaign ? { ...state.lastCampaign, steps: [call, sms, email].filter(Boolean) } : undefined,
+        leads: [lead]
+      })
+    });
+    await refreshCrm();
+    alert("Immediate wave started for the test lead. Check Activity feed for provider IDs/status.");
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+});
+
+function downloadCsv(filename, text) {
+  const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+$("#downloadCsvTemplate").addEventListener("click", () => {
+  const template = [
+    "name,company,email,phone",
+    "Jane Smith,Acme Plumbing,jane@acme.com,+15555550100",
+    "John Doe,Sunset Dental,,+15555550101"
+  ].join("\n");
+  downloadCsv("leads_template.csv", template);
+});
+$("#csvImport").addEventListener("change", async (event) => {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const leads = rowsToLeads(parseCsv(text));
+    if (!leads.length) {
+      alert("No leads found. Use headers like name, company, email, phone.");
+      return;
+    }
+    importLeads(leads);
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    event.target.value = "";
+  }
+});
+$("#activityModal").addEventListener("click", (event) => {
+  if (event.target.id === "activityModal") closeActivityEditor();
+});
+$("#leadModal").addEventListener("click", (event) => {
+  if (event.target.id === "leadModal") closeLeadEditor();
+});
+$("#previewCampaign").addEventListener("click", async () => {
+  await generatePromptPlan($("#previewCampaign"));
+});
+
+// Fallback: if something blocks direct binding (rare), this still catches clicks.
+document.addEventListener("click", async (event) => {
+  const target = event.target && event.target.closest ? event.target.closest("#previewCampaign") : null;
+  if (!target) return;
+  await generatePromptPlan(target);
+}, true);
+
+$("#jumpToPlan").addEventListener("click", () => {
+  const el = document.getElementById("touchMap");
+  if (!el) return;
+  el.scrollIntoView({ behavior: "smooth", block: "start" });
+});
+
+async function launchLiveDrip(submitter) {
+  const leads = collectLeads();
+  if (!leads.length) {
+    alert("Add at least one lead before launching.");
+    return;
+  }
+  if (!leads.some((lead) => lead.phone)) {
+    alert("Add at least one phone number so the first AI call can run.");
+    return;
+  }
+  if (state.lastPlanSignature !== briefSignature()) {
+    const generated = await generatePromptPlan($("#previewCampaign"));
+    if (!generated) return;
+  }
+  const confirmed = confirm("Launch this live drip now? This immediately starts the AI call, SMS, and email wave, then continues queued follow-ups.");
+  if (!confirmed) return;
+
+  const button = submitter || $("#launchCampaign");
+  const original = button ? button.innerHTML : "";
+  if (button) {
+    button.disabled = true;
+    button.innerHTML = "<span>Launching...</span><small>Starting all-channel wave</small>";
+  }
+  try {
+    const result = await api("/api/campaigns", {
+      method: "POST",
+      body: JSON.stringify({
+        description: $("#description").value,
+        audience: $("#audience").value,
+        offer: $("#offer").value,
+        retellAgentId: $("#retellAgent").value,
+        campaign: state.lastCampaign ? { ...state.lastCampaign, steps: state.planSteps } : undefined,
+        leads
+      })
+    });
+    renderStatus(result.status);
+    renderCampaign(result.campaign, result.activities);
+    await refreshCrm();
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.innerHTML = original;
+    }
+  }
+}
+
+$("#togglePlanEdit").addEventListener("click", () => {
+  state.planEditMode = !state.planEditMode;
+  $("#togglePlanEdit").textContent = state.planEditMode ? "Done editing" : "Edit plan";
+  renderTouchMap();
+});
+
+$("#addStep").addEventListener("click", () => {
+  state.planSteps.push({
+    channel: "sms",
+    title: "New node",
+    when: "Custom",
+    delayMinutes: 60,
+    subject: "",
+    body: "",
+    html: ""
+  });
+  renderTouchMap();
+});
+
+$("#aiGenerateAll").addEventListener("click", async () => {
+  if (!state.planSteps.length) return;
+  const confirmed = confirm("AI fill will generate/rewrite content for every node in the Touch map. Continue?");
+  if (!confirmed) return;
+  const button = $("#aiGenerateAll");
+  const original = button.textContent;
+  button.disabled = true;
+  try {
+    for (let i = 0; i < state.planSteps.length; i += 1) {
+      const step = state.planSteps[i];
+      button.textContent = `AI fill (${i + 1}/${state.planSteps.length})`;
+      const instruction = step.title
+        ? `Write this ${step.channel.toUpperCase()} touch: ${step.title}. Timing: ${step.when}.`
+        : `Write a strong ${step.channel.toUpperCase()} touch for this drip sequence. Timing: ${step.when}.`;
+      await aiGenerateStep(i, button, instruction);
+    }
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+});
+
+$("#settingsForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.submitter;
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = "Saving";
+  const payload = {};
+  for (const key of [
+    "RESEND_API_KEY",
+    "EMAIL_FROM",
+    "ANTHROPIC_API_KEY",
+    "TELNYX_API_KEY",
+    "TELNYX_FROM_NUMBER",
+    "TWILIO_ACCOUNT_SID",
+    "TWILIO_AUTH_TOKEN",
+    "TWILIO_FROM_NUMBER",
+    "RETELL_API_KEY",
+    "RETELL_FROM_NUMBER",
+    "RETELL_AGENT_ID",
+    "CONVEX_URL",
+    "CONVEX_DEPLOY_KEY"
+  ]) {
+    const input = document.getElementById(key);
+    if (!input) continue;
+    if (input.type === "password") {
+      if (input.value.trim()) payload[key] = input.value.trim();
+    } else {
+      payload[key] = input.value.trim();
+    }
+  }
+  try {
+    const settings = await api("/api/settings", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+    applySettings(settings);
+    await loadAgents();
+    for (const key of ["RESEND_API_KEY", "ANTHROPIC_API_KEY", "TELNYX_API_KEY", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "RETELL_API_KEY", "CONVEX_DEPLOY_KEY"]) {
+      const input = document.getElementById(key);
+      if (input) input.value = "";
+    }
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+});
+
+$("#rewriteActivity").addEventListener("click", async () => {
+  await rewriteCurrentActivity($("#rewriteActivity"));
+});
+
+$("#activityEditor").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const id = $("#editorId").value;
+  if (!id) return;
+  const button = event.submitter;
+  const original = button.innerHTML;
+  button.disabled = true;
+  button.innerHTML = "<span>Saving...</span><small>Updating touch</small>";
+  try {
+    const activity = await api(`/api/activities/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        title: $("#editorTitle").value,
+        scheduledFor: $("#editorScheduledFor").value,
+        subject: $("#editorSubject").value,
+        body: $("#editorBody").value,
+        html: $("#editorHtml").value,
+        requeue: true
+      })
+    });
+    $("#editorNote").textContent = activity.detail || "Saved.";
+    await refreshCrm();
+    closeActivityEditor();
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    button.disabled = false;
+    button.innerHTML = original;
+  }
+});
+
+$("#leadEditor").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const id = $("#leadEditorId").value;
+  if (!id) return;
+  const button = event.submitter;
+  const original = button.innerHTML;
+  button.disabled = true;
+  button.innerHTML = "<span>Saving...</span><small>Updating CRM</small>";
+  try {
+    await api(`/api/leads/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        name: $("#leadEditorName").value,
+        company: $("#leadEditorCompany").value,
+        email: $("#leadEditorEmail").value,
+        phone: $("#leadEditorPhone").value,
+        stage: $("#leadEditorStage").value,
+        score: $("#leadEditorScore").value,
+        source: $("#leadEditorSource").value,
+        owner: $("#leadEditorOwner").value,
+        tags: $("#leadEditorTags").value,
+        nextAction: $("#leadEditorNextAction").value,
+        notes: $("#leadEditorNotes").value
+      })
+    });
+    await refreshCrm();
+    closeLeadEditor();
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    button.disabled = false;
+    button.innerHTML = original;
+  }
+});
+
+$("#campaignForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  await launchLiveDrip(event.submitter);
+});
+
+$("#launchCampaign").addEventListener("click", async () => {
+  await launchLiveDrip($("#launchCampaign"));
+});
+
+$("#launchCampaignTop").addEventListener("click", async () => {
+  await launchLiveDrip($("#launchCampaignTop"));
+});
+
+boot().catch((error) => {
+  $("#providerStatus").innerHTML = `<span class="status-pill"><strong>Error</strong> ${error.message}</span>`;
+});
+
+for (const selector of ["#description", "#audience", "#offer"]) {
+  $(selector).addEventListener("input", markPlanStale);
+}
+
+$("#campaignTemplate").addEventListener("change", () => {
+  const id = $("#campaignTemplate").value;
+  if (!id) {
+    markPlanStale();
+    return;
+  }
+  applyTemplate(id);
+});

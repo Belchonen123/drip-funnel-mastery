@@ -1,0 +1,21 @@
+{
+  "name": "drip-funnel-mastery",
+  "version": "1.0.0",
+  "description": "Coordinated email, SMS, AI phone call drip campaign system with CRM persistence.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "check": "node --check server.js && node --check src/campaignEngine.js && node --check src/providerClients.js"
+  },
+  "keywords": [
+    "crm",
+    "drip",
+    "retell",
+    "sms",
+    "email"
+  ],
+  "license": "UNLICENSED",
+  "dependencies": {
+    "convex": "^1.37.0"
+  }
+}

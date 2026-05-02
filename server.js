@@ -1,0 +1,995 @@
+const http = require("http");
+const path = require("path");
+const fs = require("fs/promises");
+const { existsSync, mkdirSync, readFileSync } = require("fs");
+const { URL } = require("url");
+const { buildCampaign, buildCampaignFast, rewriteActivityWithClaude, generateStepWithClaude } = require("./src/campaignEngine");
+const { ENV_KEYS, sendEmail, sendSms, startAiCall, getAiCall, listRetellAgents, listRetellPhoneNumbers, providerStatus } = require("./src/providerClients");
+
+const PORT = Number(process.env.PORT || 4177);
+const ROOT = __dirname;
+const DATA_DIR = path.join(ROOT, "data");
+const DB_FILE = path.join(DATA_DIR, "crm.json");
+const PUBLIC_DIR = path.join(ROOT, "public");
+let convexClient = null;
+let convexApi = null;
+let lastQueueTick = { ranAt: null, processed: 0, syncedCalls: 0, error: "" };
+
+loadEnv();
+ensureDataFile();
+
+async function getConvex() {
+  if (!process.env.CONVEX_URL) return null;
+  if (convexClient && convexApi) return { client: convexClient, api: convexApi };
+  const { ConvexHttpClient } = await import("convex/browser");
+  const generated = await import("./convex/_generated/api.js");
+  convexClient = new ConvexHttpClient(process.env.CONVEX_URL);
+  convexApi = generated.api;
+  return { client: convexClient, api: convexApi };
+}
+
+function loadEnv(overwrite = false) {
+  const envPath = path.join(ROOT, ".env");
+  if (!existsSync(envPath)) return;
+  const text = readFileSync(envPath, "utf8");
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq === -1) continue;
+    const key = trimmed.slice(0, eq).trim();
+    const rawValue = trimmed.slice(eq + 1).trim();
+    const value = rawValue.replace(/^['"]|['"]$/g, "");
+    if (overwrite || !process.env[key]) process.env[key] = value;
+  }
+}
+
+async function saveEnvSettings(settings) {
+  const envPath = path.join(ROOT, ".env");
+  const current = {};
+  if (existsSync(envPath)) {
+    const text = readFileSync(envPath, "utf8");
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const eq = trimmed.indexOf("=");
+      if (eq === -1) continue;
+      current[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim().replace(/^['"]|['"]$/g, "");
+    }
+  }
+
+  for (const key of ENV_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(settings, key)) {
+      const value = String(settings[key] || "").trim();
+      if (value) current[key] = value;
+      else delete current[key];
+    }
+  }
+
+  const lines = [
+    "PORT=4177",
+    "",
+    "# Email: Resend",
+    `RESEND_API_KEY=${current.RESEND_API_KEY || ""}`,
+    `EMAIL_FROM=${current.EMAIL_FROM || ""}`,
+    "",
+    "# AI campaign generation: Anthropic Claude",
+    `ANTHROPIC_API_KEY=${current.ANTHROPIC_API_KEY || ""}`,
+    "",
+    "# SMS: Telnyx or Twilio",
+    `TELNYX_API_KEY=${current.TELNYX_API_KEY || ""}`,
+    `TELNYX_FROM_NUMBER=${current.TELNYX_FROM_NUMBER || ""}`,
+    `TWILIO_ACCOUNT_SID=${current.TWILIO_ACCOUNT_SID || ""}`,
+    `TWILIO_AUTH_TOKEN=${current.TWILIO_AUTH_TOKEN || ""}`,
+    `TWILIO_FROM_NUMBER=${current.TWILIO_FROM_NUMBER || ""}`,
+    "",
+    "# AI phone calls: Retell",
+    `RETELL_API_KEY=${current.RETELL_API_KEY || ""}`,
+    `RETELL_FROM_NUMBER=${current.RETELL_FROM_NUMBER || ""}`,
+    `RETELL_AGENT_ID=${current.RETELL_AGENT_ID || ""}`,
+    "",
+    "# CRM sync target: Convex",
+    `CONVEX_URL=${current.CONVEX_URL || ""}`,
+    `CONVEX_DEPLOY_KEY=${current.CONVEX_DEPLOY_KEY || ""}`,
+    ""
+  ];
+
+  await fs.writeFile(envPath, lines.join("\n"));
+  for (const key of ENV_KEYS) {
+    if (current[key]) process.env[key] = current[key];
+    else delete process.env[key];
+  }
+  return getSettingsSummary();
+}
+
+function getSettingsSummary() {
+  return {
+    status: providerStatus(),
+    configured: Object.fromEntries(ENV_KEYS.map((key) => [key, Boolean(String(process.env[key] || "").trim())])),
+    publicValues: {
+      EMAIL_FROM: process.env.EMAIL_FROM || "",
+      TELNYX_FROM_NUMBER: process.env.TELNYX_FROM_NUMBER || "",
+      TWILIO_FROM_NUMBER: process.env.TWILIO_FROM_NUMBER || "",
+      RETELL_FROM_NUMBER: process.env.RETELL_FROM_NUMBER || "",
+      RETELL_AGENT_ID: process.env.RETELL_AGENT_ID || "",
+      CONVEX_URL: process.env.CONVEX_URL || ""
+    }
+  };
+}
+
+function ensureDataFile() {
+  if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
+  if (!existsSync(DB_FILE)) {
+    const seed = {
+      campaigns: [],
+      leads: [],
+      activities: [],
+      createdAt: new Date().toISOString()
+    };
+    require("fs").writeFileSync(DB_FILE, JSON.stringify(seed, null, 2));
+  }
+}
+
+async function readDb() {
+  const text = await fs.readFile(DB_FILE, "utf8");
+  return JSON.parse(text);
+}
+
+async function writeDb(db) {
+  await fs.writeFile(DB_FILE, JSON.stringify(db, null, 2));
+}
+
+function cleanOptional(value) {
+  const text = String(value || "").trim();
+  return text || undefined;
+}
+
+function convexLead(lead) {
+  return {
+    localId: lead.id,
+    name: lead.name || "",
+    company: lead.company || "",
+    email: lead.email || "",
+    phone: lead.phone || "",
+    stage: lead.stage || "New",
+    score: Number(lead.score || 0),
+    source: cleanOptional(lead.source),
+    owner: cleanOptional(lead.owner),
+    tags: Array.isArray(lead.tags) ? lead.tags : [],
+    nextAction: lead.nextAction || "",
+    notes: lead.notes || "",
+    lastTouch: cleanOptional(lead.lastTouch),
+    updatedAt: new Date().toISOString()
+  };
+}
+
+function convexCampaign(campaign) {
+  return {
+    localId: campaign.id,
+    name: campaign.name || "",
+    goal: campaign.goal || "",
+    tone: campaign.tone || "",
+    summary: campaign.summary || "",
+    generatedBy: cleanOptional(campaign.generatedBy),
+    status: campaign.status || "",
+    description: campaign.description || "",
+    audience: campaign.audience || "",
+    offer: campaign.offer || "",
+    retellAgentId: cleanOptional(campaign.retellAgentId),
+    createdAt: campaign.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
+}
+
+function convexActivity(activity) {
+  return {
+    localId: activity.id,
+    campaignId: cleanOptional(activity.campaignId),
+    leadId: cleanOptional(activity.leadId),
+    channel: activity.channel || "",
+    title: activity.title || "",
+    body: activity.body || "",
+    subject: cleanOptional(activity.subject),
+    html: cleanOptional(activity.html),
+    scheduledFor: activity.scheduledFor || "",
+    dueAt: cleanOptional(activity.dueAt),
+    status: activity.status || "",
+    provider: activity.provider || "",
+    providerId: cleanOptional(activity.providerId),
+    detail: activity.detail || "",
+    attempts: Number(activity.attempts || 0),
+    createdAt: activity.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
+}
+
+async function syncDbToConvex(db) {
+  const convex = await getConvex();
+  if (!convex) return { enabled: false, leads: 0, campaigns: 0, activities: 0 };
+  let leads = 0;
+  let campaigns = 0;
+  let activities = 0;
+  for (const lead of db.leads || []) {
+    await convex.client.mutation(convex.api.crm.upsertLead, convexLead(lead));
+    leads += 1;
+  }
+  for (const campaign of db.campaigns || []) {
+    await convex.client.mutation(convex.api.crm.upsertCampaign, convexCampaign(campaign));
+    campaigns += 1;
+  }
+  for (const activity of db.activities || []) {
+    await convex.client.mutation(convex.api.crm.upsertActivity, convexActivity(activity));
+    activities += 1;
+  }
+  return { enabled: true, leads, campaigns, activities };
+}
+
+async function getConvexCounts() {
+  const convex = await getConvex();
+  if (!convex) return { enabled: false };
+  const counts = await convex.client.query(convex.api.crm.counts, {});
+  return { enabled: true, ...counts };
+}
+
+async function writeDbAndSync(db) {
+  await writeDb(db);
+  try {
+    db.lastConvexSync = await syncDbToConvex(db);
+    db.lastConvexSync.syncedAt = new Date().toISOString();
+    await writeDb(db);
+  } catch (error) {
+    db.lastConvexSync = { enabled: true, error: error.message, syncedAt: new Date().toISOString() };
+    await writeDb(db);
+  }
+}
+
+function id(prefix) {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function json(res, status, payload) {
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store"
+  });
+  res.end(JSON.stringify(payload, null, 2));
+}
+
+async function body(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const raw = Buffer.concat(chunks).toString("utf8");
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch (error) {
+    const err = new Error("Request body must be valid JSON.");
+    err.statusCode = 400;
+    throw err;
+  }
+}
+
+async function rawBody(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let quoted = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    const next = text[index + 1];
+    if (char === '"' && quoted && next === '"') {
+      cell += '"';
+      index += 1;
+    } else if (char === '"') {
+      quoted = !quoted;
+    } else if (char === "," && !quoted) {
+      row.push(cell.trim());
+      cell = "";
+    } else if ((char === "\n" || char === "\r") && !quoted) {
+      if (char === "\r" && next === "\n") index += 1;
+      row.push(cell.trim());
+      if (row.some(Boolean)) rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += char;
+    }
+  }
+  row.push(cell.trim());
+  if (row.some(Boolean)) rows.push(row);
+  return rows;
+}
+
+function normalizeHeader(value) {
+  return String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function headerIndex(headers, names) {
+  const normalized = headers.map(normalizeHeader);
+  return normalized.findIndex((header) => names.includes(header));
+}
+
+function csvRowsToLeads(rows) {
+  if (rows.length < 2) return [];
+  const headers = rows[0];
+  const indexes = {
+    name: headerIndex(headers, ["name", "fullname", "leadname", "contact", "contactname"]),
+    company: headerIndex(headers, ["company", "business", "organization", "org"]),
+    email: headerIndex(headers, ["email", "emailaddress", "mail"]),
+    phone: headerIndex(headers, ["phone", "phonenumber", "mobile", "cell", "telephone"])
+  };
+  return rows.slice(1).map((row, index) => normalizeLead({
+    name: indexes.name >= 0 ? row[indexes.name] : `Lead ${index + 1}`,
+    company: indexes.company >= 0 ? row[indexes.company] : "",
+    email: indexes.email >= 0 ? row[indexes.email] : "",
+    phone: indexes.phone >= 0 ? row[indexes.phone] : ""
+  }, index)).filter((lead) => lead.name || lead.company || lead.email || lead.phone);
+}
+
+function normalizeLead(input, index) {
+  const name = String(input.name || `Lead ${index + 1}`).trim();
+  const company = String(input.company || "Unknown company").trim();
+  return {
+    id: input.id || id("lead"),
+    name,
+    company,
+    email: String(input.email || "").trim(),
+    phone: String(input.phone || "").trim(),
+    stage: input.stage || "New",
+    score: Number(input.score || 50),
+    source: String(input.source || "").trim(),
+    owner: String(input.owner || "").trim(),
+    tags: Array.isArray(input.tags) ? input.tags : String(input.tags || "").split(",").map((tag) => tag.trim()).filter(Boolean),
+    lastTouch: null,
+    nextAction: "Awaiting campaign",
+    notes: input.notes || ""
+  };
+}
+
+function leadSnapshot(lead) {
+  return {
+    id: lead.id,
+    name: lead.name || "",
+    company: lead.company || "",
+    email: lead.email || "",
+    phone: lead.phone || "",
+    stage: lead.stage || "New",
+    score: Number(lead.score || 0),
+    source: lead.source || "",
+    owner: lead.owner || "",
+    tags: Array.isArray(lead.tags) ? lead.tags : [],
+    nextAction: lead.nextAction || "",
+    notes: lead.notes || "",
+    lastTouch: lead.lastTouch || ""
+  };
+}
+
+function findLeadIndex(leads, lead) {
+  return leads.findIndex((item) => {
+    if (lead.email && item.email && item.email.toLowerCase() === lead.email.toLowerCase()) return true;
+    if (lead.phone && item.phone && item.phone === lead.phone) return true;
+    return false;
+  });
+}
+
+function dueDateForStep(startedAt, step) {
+  const delay = Number.isFinite(Number(step.delayMinutes)) ? Number(step.delayMinutes) : 0;
+  return new Date(new Date(startedAt).getTime() + delay * 60 * 1000).toISOString();
+}
+
+function isDue(iso) {
+  return new Date(iso).getTime() <= Date.now();
+}
+
+async function executeActivity(activity, db, campaign, lead, selectedAgentId) {
+  const step = {
+    channel: activity.channel,
+    title: activity.title,
+    when: activity.scheduledFor,
+    body: activity.body,
+    subject: activity.subject || "",
+    html: activity.html || ""
+  };
+  if (activity.channel === "email" && !lead.email) {
+    return {
+      status: "waiting_email",
+      provider: "crm",
+      id: null,
+      detail: "Email follow-up is queued until the AI call captures or confirms an email address."
+    };
+  }
+  let result;
+  if (activity.channel === "email") result = await sendEmail({ campaign, lead, step });
+  if (activity.channel === "sms") result = await sendSms({ campaign, lead, step });
+  if (activity.channel === "call") result = await startAiCall({ campaign, lead, step }, selectedAgentId);
+  return result || { status: "blocked", provider: "crm", detail: "Unknown channel." };
+}
+
+function editableActivity(activity) {
+  return ["queued", "waiting_email", "paused_call_not_connected", "failed", "blocked"].includes(activity.status);
+}
+
+function activitySnapshot(activity) {
+  return {
+    id: activity.id,
+    campaignId: activity.campaignId,
+    leadId: activity.leadId,
+    channel: activity.channel,
+    title: activity.title,
+    scheduledFor: activity.scheduledFor,
+    dueAt: activity.dueAt || "",
+    status: activity.status,
+    provider: activity.provider,
+    subject: activity.subject || "",
+    body: activity.body || "",
+    html: activity.html || "",
+    detail: activity.detail || ""
+  };
+}
+
+async function processQueuedActivities(db = null) {
+  const ownedDb = !db;
+  const store = db || await readDb();
+  let processed = 0;
+  for (const activity of store.activities) {
+    if (!["queued", "waiting_email"].includes(activity.status)) continue;
+    if (!isDue(activity.dueAt || activity.createdAt)) continue;
+    const campaign = store.campaigns.find((item) => item.id === activity.campaignId);
+    const lead = store.leads.find((item) => item.id === activity.leadId);
+    if (!campaign || !lead) continue;
+    const result = await executeActivity(activity, store, campaign, lead, campaign.retellAgentId);
+    activity.status = result.status;
+    activity.provider = result.provider;
+    activity.providerId = result.id || activity.providerId || null;
+    activity.detail = result.detail;
+    activity.attempts = Number(activity.attempts || 0) + 1;
+    activity.lastAttemptAt = new Date().toISOString();
+    lead.lastTouch = activity.lastAttemptAt;
+    lead.stage = result.status === "started" || result.status === "sent" ? "In sequence" : lead.stage;
+    processed += 1;
+  }
+  if (ownedDb && processed) await writeDb(store);
+  return processed;
+}
+
+async function syncRetellCallStatuses(db) {
+  let synced = 0;
+  for (const activity of db.activities) {
+    if (activity.provider !== "retell" || !activity.providerId) continue;
+    let call = null;
+    if (["started", "registered", "ongoing"].includes(activity.status)) {
+      const result = await getAiCall(activity.providerId);
+      if (!result.ok || !result.call) continue;
+      call = result.call;
+      activity.status = call.call_status || activity.status;
+      activity.detail = [
+        `Retell status: ${call.call_status || "unknown"}.`,
+        call.disconnection_reason ? `Reason: ${call.disconnection_reason}.` : "",
+        call.from_number ? `From: ${call.from_number}.` : "",
+        call.to_number ? `To: ${call.to_number}.` : "",
+        call.call_analysis && call.call_analysis.call_summary ? `Summary: ${call.call_analysis.call_summary}` : ""
+      ].filter(Boolean).join(" ");
+    } else if (activity.status === "not_connected") {
+      call = {
+        call_status: "not_connected",
+        disconnection_reason: activity.detail.match(/Reason:\s*([^.\s]+)/)?.[1] || "unknown"
+      };
+    } else {
+      continue;
+    }
+    activity.lastSyncAt = new Date().toISOString();
+    const lead = db.leads.find((item) => item.id === activity.leadId);
+    if (lead) {
+      lead.stage = call.call_status === "ended" ? "Call completed" : call.call_status === "not_connected" ? "Call not connected" : lead.stage;
+      lead.nextAction = call.call_status === "not_connected" ? "Retry call or verify destination number" : lead.nextAction;
+      lead.lastTouch = activity.lastSyncAt;
+    }
+    if (call.call_status === "not_connected") {
+      for (const followup of db.activities) {
+        if (followup.id === activity.id) continue;
+        if (followup.campaignId !== activity.campaignId || followup.leadId !== activity.leadId) continue;
+        if (!["queued", "waiting_email"].includes(followup.status)) continue;
+        followup.status = "paused_call_not_connected";
+        followup.detail = `Paused because the opening AI call did not connect. Retell reason: ${call.disconnection_reason || "unknown"}.`;
+        followup.lastSyncAt = activity.lastSyncAt;
+      }
+    }
+    synced += 1;
+  }
+  return synced;
+}
+
+function extractEmail(text) {
+  const match = String(text || "").match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+  return match ? match[0] : "";
+}
+
+function validateCampaignSteps(steps) {
+  if (!Array.isArray(steps)) return { ok: false, error: "campaign.steps must be an array." };
+  if (steps.length < 3) return { ok: false, error: "campaign.steps must have at least 3 touches." };
+  if (steps.length > 60) return { ok: false, error: "campaign.steps is too long (max 60)." };
+  const normalized = [];
+  for (const step of steps) {
+    const channel = String(step.channel || "").trim();
+    if (!["call", "sms", "email"].includes(channel)) return { ok: false, error: "Each step.channel must be call, sms, or email." };
+    const delayMinutes = Number(step.delayMinutes);
+    if (!Number.isFinite(delayMinutes) || delayMinutes < 0 || delayMinutes > 60 * 24 * 30) {
+      return { ok: false, error: "Each step.delayMinutes must be a number between 0 and 43200." };
+    }
+    const title = String(step.title || "").trim() || `${channel.toUpperCase()} touch`;
+    const when = String(step.when || "").trim() || (delayMinutes === 0 ? "Launch wave - immediately" : `+${delayMinutes} minutes`);
+    const body = String(step.body || "").trim();
+    if (!body) return { ok: false, error: "Each step.body is required." };
+    const subject = String(step.subject || "").trim();
+    const html = String(step.html || "").trim();
+    normalized.push({ channel, title, when, delayMinutes, body, subject, html });
+  }
+  const firstWave = new Set(normalized.filter((s) => s.delayMinutes === 0).map((s) => s.channel));
+  for (const required of ["call", "sms", "email"]) {
+    if (!firstWave.has(required)) return { ok: false, error: "First wave must include call, sms, and email with delayMinutes 0." };
+  }
+  return { ok: true, steps: normalized.sort((a, b) => a.delayMinutes - b.delayMinutes) };
+}
+
+async function orchestrateCampaign(payload) {
+  const db = await readDb();
+  let campaign = null;
+  if (payload.campaign && Array.isArray(payload.campaign.steps)) {
+    const validated = validateCampaignSteps(payload.campaign.steps);
+    if (!validated.ok) {
+      const err = new Error(validated.error);
+      err.statusCode = 400;
+      throw err;
+    }
+    campaign = {
+      name: String(payload.campaign.name || "Custom drip").trim() || "Custom drip",
+      goal: String(payload.campaign.goal || "convert interest into a conversation").trim(),
+      tone: String(payload.campaign.tone || "professional").trim(),
+      summary: String(payload.campaign.summary || "Custom drip campaign.").trim(),
+      generatedBy: "operator",
+      steps: validated.steps
+    };
+  } else {
+    campaign = await buildCampaign(payload.description || "", payload.audience || "", payload.offer || "");
+  }
+  const startedAt = new Date().toISOString();
+  const campaignRecord = {
+    ...campaign,
+    id: id("cmp"),
+    createdAt: startedAt,
+    status: "running",
+    description: payload.description || "",
+    audience: payload.audience || "",
+    offer: payload.offer || "",
+    retellAgentId: payload.retellAgentId || ""
+  };
+
+  const incomingLeads = Array.isArray(payload.leads) ? payload.leads : [];
+  if (!incomingLeads.length) {
+    const err = new Error("Add at least one real lead before launching a campaign.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const leads = incomingLeads.map(normalizeLead);
+  const activities = [];
+
+  for (const lead of leads) {
+    const existingIndex = findLeadIndex(db.leads, lead);
+    const mergedLead = existingIndex >= 0 ? { ...db.leads[existingIndex], ...lead } : lead;
+    mergedLead.stage = "Queued";
+    mergedLead.lastTouch = startedAt;
+    mergedLead.nextAction = campaign.steps[0] ? campaign.steps[0].title : "Review response";
+
+    for (const step of campaign.steps) {
+      const dueAt = dueDateForStep(startedAt, step);
+      const activity = {
+        id: id("act"),
+        campaignId: campaignRecord.id,
+        leadId: mergedLead.id,
+        channel: step.channel,
+        title: step.title,
+        body: step.body,
+        scheduledFor: step.when,
+        dueAt,
+        status: "queued",
+        provider: "crm",
+        providerId: null,
+        detail: `Queued for ${step.when}.`,
+        attempts: 0,
+        createdAt: startedAt
+      };
+      if (isDue(dueAt)) {
+        const result = await executeActivity(activity, db, campaignRecord, mergedLead, payload.retellAgentId);
+        activity.status = result.status;
+        activity.provider = result.provider;
+        activity.providerId = result.id || null;
+        activity.detail = result.detail;
+        activity.attempts = 1;
+        activity.lastAttemptAt = new Date().toISOString();
+        if (result.status === "started" || result.status === "sent") mergedLead.stage = "In sequence";
+      }
+      activities.push(activity);
+    }
+
+    if (existingIndex >= 0) db.leads[existingIndex] = mergedLead;
+    else db.leads.push(mergedLead);
+  }
+
+  db.campaigns.unshift(campaignRecord);
+  db.activities.unshift(...activities);
+  await writeDbAndSync(db);
+
+  return {
+    campaign: campaignRecord,
+    leads,
+    activities,
+    status: providerStatus()
+  };
+}
+
+async function startSingleCall(payload) {
+  const db = await readDb();
+  const lead = normalizeLead({
+    name: payload.name || "Phone lead",
+    company: payload.company || "Direct call",
+    phone: payload.phone,
+    email: payload.email || "",
+    score: 75,
+    notes: "Single AI call request"
+  }, 0);
+
+  if (!lead.phone) {
+    const err = new Error("Phone number is required to start an AI call.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const campaign = {
+    id: id("cmp"),
+    name: "Direct AI Call",
+    goal: payload.goal || "start a helpful sales conversation",
+    tone: "professional and concise",
+    summary: "Single Retell AI call launched outside the full drip sequence.",
+    steps: []
+  };
+  const step = {
+    channel: "call",
+    title: "Direct AI call",
+    when: "Immediately",
+    body: payload.script || "You are a professional AI appointment setter. Call {{lead.name}} from {{lead.company}}, introduce yourself clearly, ask how you can help, and try to book the next step."
+  };
+
+  const result = await startAiCall({ campaign, lead, step }, payload.retellAgentId);
+  const existingIndex = db.leads.findIndex((item) => item.phone && item.phone === lead.phone);
+  const mergedLead = existingIndex >= 0 ? { ...db.leads[existingIndex], ...lead } : lead;
+  mergedLead.stage = result.status === "started" ? "Called" : "Call blocked";
+  mergedLead.lastTouch = new Date().toISOString();
+  mergedLead.nextAction = result.status === "started" ? "Review call outcome" : "Fix call provider setup";
+
+  const activity = {
+    id: id("act"),
+    campaignId: campaign.id,
+    leadId: mergedLead.id,
+    channel: "call",
+    title: step.title,
+    body: step.body,
+    scheduledFor: step.when,
+    status: result.status,
+    provider: result.provider,
+    providerId: result.id || null,
+    detail: result.detail,
+    createdAt: new Date().toISOString()
+  };
+
+  if (existingIndex >= 0) db.leads[existingIndex] = mergedLead;
+  else db.leads.push(mergedLead);
+  db.campaigns.unshift({ ...campaign, createdAt: new Date().toISOString(), status: result.status });
+  db.activities.unshift(activity);
+  await writeDbAndSync(db);
+
+  return { campaign, lead: mergedLead, activity, status: providerStatus() };
+}
+
+async function importCsvLeads(csvText) {
+  const db = await readDb();
+  const parsed = csvRowsToLeads(parseCsv(csvText));
+  let inserted = 0;
+  let updated = 0;
+  for (const lead of parsed) {
+    const existingIndex = findLeadIndex(db.leads, lead);
+    if (existingIndex >= 0) {
+      db.leads[existingIndex] = { ...db.leads[existingIndex], ...lead, updatedAt: new Date().toISOString() };
+      updated += 1;
+    } else {
+      db.leads.push({ ...lead, importedAt: new Date().toISOString() });
+      inserted += 1;
+    }
+  }
+  await writeDbAndSync(db);
+  return { imported: parsed.length, inserted, updated, leads: parsed };
+}
+
+async function handleApi(req, res, url) {
+  if (req.method === "GET" && url.pathname === "/api/health") {
+    return json(res, 200, {
+      ok: true,
+      status: providerStatus(),
+      time: new Date().toISOString(),
+      queue: lastQueueTick
+    });
+  }
+  if (req.method === "GET" && url.pathname === "/api/settings") {
+    return json(res, 200, getSettingsSummary());
+  }
+  if (req.method === "POST" && url.pathname === "/api/settings") {
+    return json(res, 200, await saveEnvSettings(await body(req)));
+  }
+  if (req.method === "GET" && url.pathname === "/api/crm") {
+    const db = await readDb();
+    await syncRetellCallStatuses(db);
+    await processQueuedActivities(db);
+    await writeDbAndSync(db);
+    return json(res, 200, db);
+  }
+  if (req.method === "POST" && url.pathname === "/api/calls/sync") {
+    const db = await readDb();
+    const synced = await syncRetellCallStatuses(db);
+    await writeDbAndSync(db);
+    return json(res, 200, { ok: true, synced });
+  }
+  if (req.method === "POST" && url.pathname === "/api/queue/process") {
+    const db = await readDb();
+    const processed = await processQueuedActivities(db);
+    const syncedCalls = await syncRetellCallStatuses(db);
+    if (processed || syncedCalls) await writeDbAndSync(db);
+    else await writeDb(db);
+    lastQueueTick = { ranAt: new Date().toISOString(), processed, syncedCalls, error: "" };
+    return json(res, 200, { ok: true, processed, syncedCalls });
+  }
+  if (req.method === "POST" && url.pathname === "/api/convex/sync") {
+    const db = await readDb();
+    const result = await syncDbToConvex(db);
+    db.lastConvexSync = { ...result, syncedAt: new Date().toISOString() };
+    await writeDb(db);
+    return json(res, 200, db.lastConvexSync);
+  }
+  if (req.method === "GET" && url.pathname === "/api/convex/status") {
+    return json(res, 200, await getConvexCounts());
+  }
+  if (req.method === "GET" && url.pathname === "/api/crm/raw") {
+    return json(res, 200, await readDb());
+  }
+  if (req.method === "POST" && url.pathname === "/api/leads/import-csv") {
+    return json(res, 201, await importCsvLeads(await rawBody(req)));
+  }
+  if (req.method === "GET" && url.pathname.startsWith("/api/leads/")) {
+    const leadId = decodeURIComponent(url.pathname.split("/").pop());
+    const db = await readDb();
+    const lead = db.leads.find((item) => item.id === leadId);
+    if (!lead) return json(res, 404, { error: "Lead not found" });
+    return json(res, 200, leadSnapshot(lead));
+  }
+  if (req.method === "PUT" && url.pathname.startsWith("/api/leads/")) {
+    const leadId = decodeURIComponent(url.pathname.split("/").pop());
+    const payload = await body(req);
+    const db = await readDb();
+    const leadIndex = db.leads.findIndex((item) => item.id === leadId);
+    if (leadIndex < 0) return json(res, 404, { error: "Lead not found" });
+    const existing = db.leads[leadIndex];
+    const updated = {
+      ...existing,
+      name: String(payload.name || existing.name || "").trim(),
+      company: String(payload.company || existing.company || "").trim(),
+      email: String(payload.email || "").trim(),
+      phone: String(payload.phone || "").trim(),
+      stage: String(payload.stage || existing.stage || "New").trim(),
+      score: Math.max(0, Math.min(100, Number(payload.score || existing.score || 0))),
+      source: String(payload.source || "").trim(),
+      owner: String(payload.owner || "").trim(),
+      tags: Array.isArray(payload.tags) ? payload.tags : String(payload.tags || "").split(",").map((tag) => tag.trim()).filter(Boolean),
+      nextAction: String(payload.nextAction || "").trim(),
+      notes: String(payload.notes || "").trim(),
+      updatedAt: new Date().toISOString()
+    };
+    db.leads[leadIndex] = updated;
+    await writeDbAndSync(db);
+    return json(res, 200, leadSnapshot(updated));
+  }
+  if (req.method === "GET" && url.pathname.startsWith("/api/activities/")) {
+    const activityId = decodeURIComponent(url.pathname.split("/").pop());
+    const db = await readDb();
+    const activity = db.activities.find((item) => item.id === activityId);
+    if (!activity) return json(res, 404, { error: "Activity not found" });
+    return json(res, 200, activitySnapshot(activity));
+  }
+  if (req.method === "PUT" && url.pathname.startsWith("/api/activities/")) {
+    const activityId = decodeURIComponent(url.pathname.split("/").pop());
+    const payload = await body(req);
+    const db = await readDb();
+    const activity = db.activities.find((item) => item.id === activityId);
+    if (!activity) return json(res, 404, { error: "Activity not found" });
+    if (!editableActivity(activity)) return json(res, 409, { error: "Only queued, paused, failed, or blocked activities can be edited." });
+    activity.title = String(payload.title || activity.title).trim();
+    activity.scheduledFor = String(payload.scheduledFor || activity.scheduledFor).trim();
+    activity.body = String(payload.body || "").trim();
+    activity.subject = String(payload.subject || "").trim();
+    activity.html = String(payload.html || "").trim();
+    activity.detail = "Edited by operator.";
+    activity.status = payload.requeue ? "queued" : activity.status;
+    activity.updatedAt = new Date().toISOString();
+    await writeDbAndSync(db);
+    return json(res, 200, activitySnapshot(activity));
+  }
+  if (req.method === "POST" && url.pathname.match(/^\/api\/activities\/[^/]+\/rewrite$/)) {
+    const activityId = decodeURIComponent(url.pathname.split("/")[3]);
+    const db = await readDb();
+    const activity = db.activities.find((item) => item.id === activityId);
+    if (!activity) return json(res, 404, { error: "Activity not found" });
+    if (!editableActivity(activity)) return json(res, 409, { error: "Only queued, paused, failed, or blocked activities can be rewritten." });
+    const campaign = db.campaigns.find((item) => item.id === activity.campaignId);
+    const lead = db.leads.find((item) => item.id === activity.leadId);
+    const rewritten = await rewriteActivityWithClaude({
+      channel: activity.channel,
+      title: activity.title,
+      body: activity.body,
+      campaign,
+      lead
+    });
+    activity.title = rewritten.title;
+    activity.body = rewritten.body;
+    activity.subject = rewritten.subject;
+    activity.html = rewritten.html;
+    activity.detail = `AI rewritten for ${activity.channel}. Review before launch.`;
+    activity.status = ["failed", "blocked", "paused_call_not_connected"].includes(activity.status) ? "queued" : activity.status;
+    activity.updatedAt = new Date().toISOString();
+    await writeDbAndSync(db);
+    return json(res, 200, activitySnapshot(activity));
+  }
+  if (req.method === "GET" && url.pathname === "/api/retell-agents") {
+    return json(res, 200, await listRetellAgents());
+  }
+  if (req.method === "GET" && url.pathname === "/api/retell-phone-numbers") {
+    return json(res, 200, await listRetellPhoneNumbers());
+  }
+  if (req.method === "POST" && url.pathname === "/api/campaigns/preview") {
+    const payload = await body(req);
+    const desiredSteps = Number.isFinite(Number(payload.desiredSteps)) ? Number(payload.desiredSteps) : 12;
+    const mode = String(payload.mode || "").trim().toLowerCase();
+    return json(res, 200, {
+      // Default to a fast, reliable plan generator so the UI never "hangs" in draft.
+      // Users can AI-fill individual nodes (or the whole map) via step-generate.
+      campaign: mode === "ai"
+        ? await buildCampaign(payload.description || "", payload.audience || "", payload.offer || "")
+        : buildCampaignFast(payload.description || "", payload.audience || "", payload.offer || "", desiredSteps),
+      status: providerStatus()
+    });
+  }
+  if (req.method === "POST" && url.pathname === "/api/campaigns/step-generate") {
+    const payload = await body(req);
+    const step = await generateStepWithClaude({
+      channel: String(payload.channel || "").trim(),
+      instruction: String(payload.instruction || "").trim(),
+      campaign: {
+        description: String(payload.description || "").trim(),
+        audience: String(payload.audience || "").trim(),
+        offer: String(payload.offer || "").trim()
+      }
+    });
+    return json(res, 200, { step });
+  }
+  if (req.method === "POST" && url.pathname === "/api/campaigns") {
+    return json(res, 201, await orchestrateCampaign(await body(req)));
+  }
+  if (req.method === "POST" && url.pathname === "/api/calls/start") {
+    return json(res, 201, await startSingleCall(await body(req)));
+  }
+  if (req.method === "POST" && url.pathname === "/api/retell-webhook") {
+    const event = await body(req);
+    const db = await readDb();
+    const callId = event.call_id || event.callId || (event.call && (event.call.call_id || event.call.callId));
+    const transcript = event.transcript || event.transcript_with_tool_calls || event.call_transcript || "";
+    const callActivity = db.activities.find((activity) => activity.providerId && activity.providerId === callId);
+    const lead = callActivity ? db.leads.find((item) => item.id === callActivity.leadId) : null;
+    const capturedEmail = extractEmail(transcript);
+    if (lead && capturedEmail && !lead.email) {
+      lead.email = capturedEmail;
+      lead.stage = "Email captured";
+      lead.nextAction = "Run queued follow-ups";
+      lead.lastTouch = new Date().toISOString();
+    }
+    db.activities.unshift({
+      id: id("act"),
+      campaignId: event.campaignId || (callActivity && callActivity.campaignId) || null,
+      leadId: event.leadId || (lead && lead.id) || null,
+      channel: "call",
+      title: event.event || "Retell webhook",
+      body: transcript || "Call event received.",
+      scheduledFor: "webhook",
+      status: "received",
+      provider: "retell",
+      providerId: callId || null,
+      detail: capturedEmail ? `Webhook stored. Captured email ${capturedEmail}.` : "Webhook stored in CRM timeline.",
+      createdAt: new Date().toISOString()
+    });
+    await processQueuedActivities(db);
+    await writeDbAndSync(db);
+    return json(res, 200, { ok: true });
+  }
+  return json(res, 404, { error: "Not found" });
+}
+
+async function serveStatic(req, res, url) {
+  const requested = url.pathname === "/" ? "/index.html" : url.pathname;
+  const safePath = path.normalize(requested).replace(/^(\.\.[/\\])+/, "");
+  const filePath = path.join(PUBLIC_DIR, safePath);
+  if (!filePath.startsWith(PUBLIC_DIR)) {
+    res.writeHead(403);
+    res.end("Forbidden");
+    return;
+  }
+  try {
+    const file = await fs.readFile(filePath);
+    const ext = path.extname(filePath);
+    const types = {
+      ".html": "text/html; charset=utf-8",
+      ".css": "text/css; charset=utf-8",
+      ".js": "text/javascript; charset=utf-8",
+      ".json": "application/json; charset=utf-8"
+    };
+    res.writeHead(200, { "content-type": types[ext] || "application/octet-stream" });
+    res.end(file);
+  } catch {
+    const index = await fs.readFile(path.join(PUBLIC_DIR, "index.html"));
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(index);
+  }
+}
+
+async function queueTick() {
+  try {
+    const db = await readDb();
+    const processed = await processQueuedActivities(db);
+    const syncedCalls = await syncRetellCallStatuses(db);
+    if (processed || syncedCalls) {
+      await writeDbAndSync(db);
+    } else {
+      await writeDb(db);
+    }
+    lastQueueTick = { ranAt: new Date().toISOString(), processed, syncedCalls, error: "" };
+  } catch (error) {
+    lastQueueTick = { ranAt: new Date().toISOString(), processed: 0, syncedCalls: 0, error: error.message || "Queue error" };
+    console.error("Queue processing failed", error.message);
+  }
+}
+
+async function handler(req, res) {
+  const url = new URL(req.url, `http://${req.headers.host}`);
+  try {
+    if (url.pathname.startsWith("/api/")) return await handleApi(req, res, url);
+    await serveStatic(req, res, url);
+  } catch (error) {
+    json(res, error.statusCode || 500, { error: error.message || "Server error" });
+  }
+}
+
+// Vercel (@vercel/node) expects a request handler export.
+module.exports = handler;
+
+// Local dev / long-running mode: run the HTTP server + background worker.
+if (require.main === module) {
+  const server = http.createServer(handler);
+  server.listen(PORT, () => {
+    console.log(`Drip Funnel Mastery running at http://localhost:${PORT}`);
+  });
+
+  // On boot, run once immediately so campaigns continue even if nobody opens the site.
+  queueTick();
+  setInterval(queueTick, 60 * 1000);
+}

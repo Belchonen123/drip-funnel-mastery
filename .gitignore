@@ -1,0 +1,12 @@
+node_modules/
+.env
+
+# Local CRM data can contain PII and should not be committed.
+data/*.json
+
+# Convex generated artifacts are re-creatable.
+convex/_generated/
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
