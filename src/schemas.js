@@ -7,6 +7,22 @@ const { z } = require("zod");
 const trimmedString = z.string().transform((s) => s.trim());
 const optionalString = z.string().optional().transform((s) => (s ? s.trim() : ""));
 
+// Empty string OR a valid email. Lots of CSV imports legitimately omit
+// email, so we don't make it required - we just refuse "lol" before it
+// flows into Resend and bounces 12 minutes later.
+const optionalEmail = z.string()
+  .optional()
+  .transform((s) => (s ? s.trim() : ""))
+  .refine((s) => !s || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s), { message: "must be a valid email address" });
+
+// Empty OR a phone-shaped string (E.164-friendly: leading +, digits, spaces,
+// parens, dashes, dots). Loose enough to accept what users actually paste,
+// strict enough to catch "n/a" and other CSV junk.
+const optionalPhone = z.string()
+  .optional()
+  .transform((s) => (s ? s.trim() : ""))
+  .refine((s) => !s || /^\+?[\d().\s-]{7,20}$/.test(s), { message: "must look like a phone number" });
+
 const stepSchema = z.object({
   channel: z.enum(["call", "sms", "email"]),
   title: optionalString,
@@ -26,8 +42,8 @@ const leadInputSchema = z.object({
   id: z.string().optional(),
   name: optionalString,
   company: optionalString,
-  email: optionalString,
-  phone: optionalString,
+  email: optionalEmail,
+  phone: optionalPhone,
   stage: optionalString,
   score: z.coerce.number().min(0).max(100).optional(),
   source: optionalString,
@@ -58,8 +74,10 @@ const campaignCreateSchema = z.object({
 const callStartSchema = z.object({
   name: optionalString,
   company: optionalString,
-  phone: trimmedString.refine((s) => s.length > 0, "phone is required"),
-  email: optionalString,
+  phone: trimmedString
+    .refine((s) => s.length > 0, "phone is required")
+    .refine((s) => /^\+?[\d().\s-]{7,20}$/.test(s), "must look like a phone number"),
+  email: optionalEmail,
   goal: optionalString,
   script: optionalString,
   retellAgentId: optionalString
@@ -68,8 +86,8 @@ const callStartSchema = z.object({
 const leadUpdateSchema = z.object({
   name: optionalString,
   company: optionalString,
-  email: optionalString,
-  phone: optionalString,
+  email: optionalEmail,
+  phone: optionalPhone,
   stage: optionalString,
   score: z.coerce.number().min(0).max(100).optional(),
   source: optionalString,

@@ -7,7 +7,7 @@
 // that the operator only has to add leads to.
 
 function genId(prefix) {
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  return `${prefix}_${require("node:crypto").randomUUID().replace(/-/g, "")}`;
 }
 
 function ensureTemplates(db) {

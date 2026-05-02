@@ -28,6 +28,7 @@ const { buildThread } = require("./src/leadThread");
 const { scheduleCallbackFromExtraction } = require("./src/callbackScheduler");
 const sendTimeOptimizer = require("./src/sendTimeOptimizer");
 const autoPause = require("./src/autoPause");
+const { withDbLock } = require("./src/dbLock");
 const { generateFromUrl } = require("./src/urlCampaignGenerator");
 const leadDedupe = require("./src/leadDedupe");
 const replyAttribution = require("./src/replyAttribution");
@@ -93,59 +94,48 @@ function loadEnv(overwrite = false) {
 
 async function saveEnvSettings(settings) {
   const envPath = path.join(ROOT, ".env");
-  const current = {};
+  // Preserve existing file contents (including comments + ordering + any
+  // env vars added since this code was written). We update the keys the
+  // operator changed and rewrite. Previous version had a hardcoded list
+  // that silently dropped any var not in it - the bug.
+  const lines = [];
+  const seenKeys = new Set();
+  const incoming = settings && typeof settings === "object" ? settings : {};
+
   if (existsSync(envPath)) {
     const text = readFileSync(envPath, "utf8");
-    for (const line of text.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
+    for (const rawLine of text.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith("#")) {
+        lines.push(rawLine);
+        continue;
+      }
       const eq = trimmed.indexOf("=");
-      if (eq === -1) continue;
-      current[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim().replace(/^['"]|['"]$/g, "");
+      if (eq === -1) { lines.push(rawLine); continue; }
+      const key = trimmed.slice(0, eq).trim();
+      seenKeys.add(key);
+      if (Object.prototype.hasOwnProperty.call(incoming, key)) {
+        const value = String(incoming[key] == null ? "" : incoming[key]).trim();
+        lines.push(`${key}=${value}`);
+        if (value) process.env[key] = value;
+        else delete process.env[key];
+      } else {
+        lines.push(rawLine);
+      }
     }
   }
 
-  for (const key of ENV_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(settings, key)) {
-      const value = String(settings[key] || "").trim();
-      if (value) current[key] = value;
-      else delete current[key];
-    }
-  }
-
-  const lines = [
-    "PORT=4177",
-    "",
-    "# Email: Resend",
-    `RESEND_API_KEY=${current.RESEND_API_KEY || ""}`,
-    `EMAIL_FROM=${current.EMAIL_FROM || ""}`,
-    "",
-    "# AI campaign generation: Anthropic Claude",
-    `ANTHROPIC_API_KEY=${current.ANTHROPIC_API_KEY || ""}`,
-    "",
-    "# SMS: Telnyx or Twilio",
-    `TELNYX_API_KEY=${current.TELNYX_API_KEY || ""}`,
-    `TELNYX_FROM_NUMBER=${current.TELNYX_FROM_NUMBER || ""}`,
-    `TWILIO_ACCOUNT_SID=${current.TWILIO_ACCOUNT_SID || ""}`,
-    `TWILIO_AUTH_TOKEN=${current.TWILIO_AUTH_TOKEN || ""}`,
-    `TWILIO_FROM_NUMBER=${current.TWILIO_FROM_NUMBER || ""}`,
-    "",
-    "# AI phone calls: Retell",
-    `RETELL_API_KEY=${current.RETELL_API_KEY || ""}`,
-    `RETELL_FROM_NUMBER=${current.RETELL_FROM_NUMBER || ""}`,
-    `RETELL_AGENT_ID=${current.RETELL_AGENT_ID || ""}`,
-    "",
-    "# CRM sync target: Convex",
-    `CONVEX_URL=${current.CONVEX_URL || ""}`,
-    `CONVEX_DEPLOY_KEY=${current.CONVEX_DEPLOY_KEY || ""}`,
-    ""
-  ];
-
-  await fs.writeFile(envPath, lines.join("\n"));
-  for (const key of ENV_KEYS) {
-    if (current[key]) process.env[key] = current[key];
+  // Append any keys present in the incoming patch that weren't in the file.
+  for (const [key, raw] of Object.entries(incoming)) {
+    if (seenKeys.has(key)) continue;
+    if (!/^[A-Z][A-Z0-9_]*$/.test(key)) continue; // ignore non-env-shaped keys
+    const value = String(raw == null ? "" : raw).trim();
+    lines.push(`${key}=${value}`);
+    if (value) process.env[key] = value;
     else delete process.env[key];
   }
+
+  await fs.writeFile(envPath, lines.join("\n").replace(/\n+$/, "") + "\n");
   return getSettingsSummary();
 }
 
@@ -375,7 +365,10 @@ async function writeDbAndSync(db) {
 }
 
 function id(prefix) {
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  // crypto.randomUUID is collision-safe; the old Date.now+Math.random had
+  // a ~36^6 collision space which fails in tight bursts (two activities in
+  // the same ms). Strip the dashes for a more compact id format.
+  return `${prefix}_${crypto.randomUUID().replace(/-/g, "")}`;
 }
 
 function json(res, status, payload) {
@@ -1403,7 +1396,8 @@ async function handleApi(req, res, url) {
     return json(res, 200, await readDb());
   }
   if (req.method === "POST" && url.pathname === "/api/leads/import-csv") {
-    return json(res, 201, await importCsvLeads(await rawBody(req)));
+    const csv = await rawBody(req);
+    return json(res, 201, await withDbLock("import-csv", () => importCsvLeads(csv)));
   }
   if (req.method === "GET" && url.pathname.startsWith("/api/leads/")) {
     const leadId = decodeURIComponent(url.pathname.split("/").pop());
@@ -1530,7 +1524,8 @@ async function handleApi(req, res, url) {
     return json(res, 200, { step });
   }
   if (req.method === "POST" && url.pathname === "/api/campaigns") {
-    return json(res, 201, await orchestrateCampaign(validate(schemas.campaignCreate, await body(req))));
+    const payload = validate(schemas.campaignCreate, await body(req));
+    return json(res, 201, await withDbLock("orchestrate-campaign", () => orchestrateCampaign(payload)));
   }
   if (req.method === "POST" && url.pathname.match(/^\/api\/campaigns\/[^/]+\/pause$/)) {
     const campaignId = decodeURIComponent(url.pathname.split("/")[3]);
@@ -1561,7 +1556,8 @@ async function handleApi(req, res, url) {
     return json(res, 200, { ok: true, retellAgentId: result.retellAgentId, campaign: result.campaign });
   }
   if (req.method === "POST" && url.pathname === "/api/calls/start") {
-    return json(res, 201, await startSingleCall(validate(schemas.callStart, await body(req))));
+    const payload = validate(schemas.callStart, await body(req));
+    return json(res, 201, await withDbLock("single-call", () => startSingleCall(payload)));
   }
   if (req.method === "POST" && url.pathname === "/api/retell-webhook") {
     const rawBuf = await readLimited(req, MAX_JSON_BYTES);
@@ -1569,6 +1565,7 @@ async function handleApi(req, res, url) {
     let event = {};
     try { event = rawBuf.length ? JSON.parse(rawBuf.toString("utf8")) : {}; }
     catch { return json(res, 400, { error: "Webhook body must be valid JSON." }); }
+    return await withDbLock("retell-webhook", async () => {
     const db = await readDb();
     const callId = event.call_id || event.callId || (event.call && (event.call.call_id || event.call.callId));
     const transcript = event.transcript || event.transcript_with_tool_calls || event.call_transcript || "";
@@ -1606,35 +1603,40 @@ async function handleApi(req, res, url) {
     await processQueuedActivities(db);
     await writeDbAndSync(db);
     return json(res, 200, { ok: true, note: intentNote.trim() });
+    });
   }
   if (req.method === "POST" && url.pathname === "/api/sms-webhook/twilio") {
     const raw = await rawBody(req, MAX_JSON_BYTES);
     const params = parseFormBody(raw);
     const fullUrl = `https://${req.headers["x-forwarded-host"] || req.headers.host}${url.pathname}${url.search}`;
     if (!verifyTwilioSignature(req, fullUrl, params)) return json(res, 401, { error: "Invalid Twilio signature." });
-    const db = await readDb();
-    const fromNumber = params.From || "";
-    const messageBody = params.Body || "";
-    const messageSid = params.MessageSid || params.SmsSid || "";
-    const leadIndex = findLeadByPhone(db.leads, fromNumber);
-    const lead = leadIndex >= 0 ? db.leads[leadIndex] : null;
-    const result = await applyReplyToLead({ db, lead, channel: "sms", text: messageBody, providerId: messageSid, fromNumber });
-    await writeDbAndSync(db);
-    return json(res, 200, { ok: true, intent: result.classification.intent, pausedCount: result.pausedCount });
+    return await withDbLock("twilio-webhook", async () => {
+      const db = await readDb();
+      const fromNumber = params.From || "";
+      const messageBody = params.Body || "";
+      const messageSid = params.MessageSid || params.SmsSid || "";
+      const leadIndex = findLeadByPhone(db.leads, fromNumber);
+      const lead = leadIndex >= 0 ? db.leads[leadIndex] : null;
+      const result = await applyReplyToLead({ db, lead, channel: "sms", text: messageBody, providerId: messageSid, fromNumber });
+      await writeDbAndSync(db);
+      return json(res, 200, { ok: true, intent: result.classification.intent, pausedCount: result.pausedCount });
+    });
   }
   if (req.method === "POST" && url.pathname === "/api/sms-webhook/telnyx") {
     if (!verifyTelnyxSecret(url)) return json(res, 401, { error: "Invalid Telnyx secret." });
     const event = await body(req);
-    const payload = (event && event.data && event.data.payload) || {};
-    const fromNumber = (payload.from && payload.from.phone_number) || "";
-    const messageBody = payload.text || "";
-    const messageSid = payload.id || "";
-    const db = await readDb();
-    const leadIndex = findLeadByPhone(db.leads, fromNumber);
-    const lead = leadIndex >= 0 ? db.leads[leadIndex] : null;
-    const result = await applyReplyToLead({ db, lead, channel: "sms", text: messageBody, providerId: messageSid, fromNumber });
-    await writeDbAndSync(db);
-    return json(res, 200, { ok: true, intent: result.classification.intent, pausedCount: result.pausedCount });
+    return await withDbLock("telnyx-webhook", async () => {
+      const payload = (event && event.data && event.data.payload) || {};
+      const fromNumber = (payload.from && payload.from.phone_number) || "";
+      const messageBody = payload.text || "";
+      const messageSid = payload.id || "";
+      const db = await readDb();
+      const leadIndex = findLeadByPhone(db.leads, fromNumber);
+      const lead = leadIndex >= 0 ? db.leads[leadIndex] : null;
+      const result = await applyReplyToLead({ db, lead, channel: "sms", text: messageBody, providerId: messageSid, fromNumber });
+      await writeDbAndSync(db);
+      return json(res, 200, { ok: true, intent: result.classification.intent, pausedCount: result.pausedCount });
+    });
   }
   if (req.method === "POST" && url.pathname === "/api/email-webhook/sendgrid") {
     // SendGrid Inbound Parse posts multipart/form-data. We accept either JSON
@@ -1654,27 +1656,23 @@ async function handleApi(req, res, url) {
     const fromAddress = String(payload.from || payload.From || "").match(/[^<\s]+@[^>\s]+/)?.[0] || "";
     const messageId = String(payload.message_id || payload["Message-ID"] || "").slice(0, 200);
     const cleanText = cleanInboundEmail({ text: payload.text || payload.body, html: payload.html });
-    const db = await readDb();
-    // Idempotency: SendGrid retries the webhook on non-2xx. If we've already
-    // logged this message_id as an inbound activity, return success without
-    // re-processing - otherwise the same reply triggers branching, scoring,
-    // and outbox events twice.
-    if (messageId && db.activities.some((a) => a.providerId === messageId && a.channel === "email" && a.status === "received")) {
-      return json(res, 200, { ok: true, duplicate: true });
-    }
-    const leadIndex = db.leads.findIndex((l) => l.email && fromAddress && l.email.toLowerCase() === fromAddress.toLowerCase());
-    const lead = leadIndex >= 0 ? db.leads[leadIndex] : null;
-    const inboundSubject = String(payload.subject || payload.Subject || "").slice(0, 200);
-    // Per-touch reply attribution. SendGrid forwards the original headers as
-    // either a `headers` blob or fields like `In-Reply-To` / `References`.
-    const headersBlob = payload.headers || {
-      "In-Reply-To": payload["In-Reply-To"] || payload.in_reply_to,
-      "References": payload.References || payload.references
-    };
-    const attribution = lead ? replyAttribution.attribute(db, lead.id, headersBlob) : { matchedActivityId: null, ids: [] };
-    const result = await applyReplyToLead({ db, lead, channel: "email", text: cleanText, providerId: messageId, fromNumber: fromAddress, inboundSubject, replyToActivityId: attribution.matchedActivityId });
-    await writeDbAndSync(db);
-    return json(res, 200, { ok: true, intent: result.classification.intent, pausedCount: result.pausedCount, attributedToActivity: attribution.matchedActivityId });
+    return await withDbLock("sendgrid-webhook", async () => {
+      const db = await readDb();
+      if (messageId && db.activities.some((a) => a.providerId === messageId && a.channel === "email" && a.status === "received")) {
+        return json(res, 200, { ok: true, duplicate: true });
+      }
+      const leadIndex = db.leads.findIndex((l) => l.email && fromAddress && l.email.toLowerCase() === fromAddress.toLowerCase());
+      const lead = leadIndex >= 0 ? db.leads[leadIndex] : null;
+      const inboundSubject = String(payload.subject || payload.Subject || "").slice(0, 200);
+      const headersBlob = payload.headers || {
+        "In-Reply-To": payload["In-Reply-To"] || payload.in_reply_to,
+        "References": payload.References || payload.references
+      };
+      const attribution = lead ? replyAttribution.attribute(db, lead.id, headersBlob) : { matchedActivityId: null, ids: [] };
+      const result = await applyReplyToLead({ db, lead, channel: "email", text: cleanText, providerId: messageId, fromNumber: fromAddress, inboundSubject, replyToActivityId: attribution.matchedActivityId });
+      await writeDbAndSync(db);
+      return json(res, 200, { ok: true, intent: result.classification.intent, pausedCount: result.pausedCount, attributedToActivity: attribution.matchedActivityId });
+    });
   }
   if (req.method === "GET" && url.pathname === "/api/analytics") {
     const db = await readDb();
@@ -1798,11 +1796,13 @@ async function handleApi(req, res, url) {
   }
   if (req.method === "POST" && url.pathname === "/api/leads/bulk") {
     const payload = await body(req);
-    const db = await readDb();
-    const result = bulkLeadActions.applyBulk(db, payload && payload.leadIds, payload && payload.action, payload && payload.value);
-    await writeDbAndSync(db);
-    sse.broadcast("leads.bulk_action", { action: payload && payload.action, applied: result.applied });
-    return json(res, 200, result);
+    return await withDbLock("leads-bulk", async () => {
+      const db = await readDb();
+      const result = bulkLeadActions.applyBulk(db, payload && payload.leadIds, payload && payload.action, payload && payload.value);
+      await writeDbAndSync(db);
+      sse.broadcast("leads.bulk_action", { action: payload && payload.action, applied: result.applied });
+      return json(res, 200, result);
+    });
   }
   if (req.method === "GET" && url.pathname === "/api/segments") {
     const db = await readDb();
@@ -1937,20 +1937,21 @@ async function queueTick() {
   if (queueTickRunning) return;
   queueTickRunning = true;
   try {
-    const db = await readDb();
-    const processed = await processQueuedActivities(db);
-    const syncedCalls = await syncRetellCallStatuses(db);
-    // Auto-pause underperforming campaigns (env-gated, best-effort).
-    let autoPaused = { evaluated: 0, paused: [] };
-    try { autoPaused = await autoPause.evaluateAndAutoPause(db); }
-    catch (error) { console.error("auto-pause failed", error.message); }
-    const dirty = processed || syncedCalls || autoPaused.paused.length;
-    if (dirty) await writeDbAndSync(db); else await writeDb(db);
-    lastQueueTick = { ranAt: new Date().toISOString(), processed, syncedCalls, autoPaused: autoPaused.paused.length, error: "" };
-    if (dirty) sse.broadcast("queue.tick", { processed, syncedCalls, autoPaused: autoPaused.paused.length });
-    for (const p of autoPaused.paused) {
-      sse.broadcast("campaign.auto_paused", { campaignId: p.campaignId, reasons: p.reasons });
-    }
+    await withDbLock("queueTick", async () => {
+      const db = await readDb();
+      const processed = await processQueuedActivities(db);
+      const syncedCalls = await syncRetellCallStatuses(db);
+      let autoPaused = { evaluated: 0, paused: [] };
+      try { autoPaused = await autoPause.evaluateAndAutoPause(db); }
+      catch (error) { console.error("auto-pause failed", error.message); }
+      const dirty = processed || syncedCalls || autoPaused.paused.length;
+      if (dirty) await writeDbAndSync(db); else await writeDb(db);
+      lastQueueTick = { ranAt: new Date().toISOString(), processed, syncedCalls, autoPaused: autoPaused.paused.length, error: "" };
+      if (dirty) sse.broadcast("queue.tick", { processed, syncedCalls, autoPaused: autoPaused.paused.length });
+      for (const p of autoPaused.paused) {
+        sse.broadcast("campaign.auto_paused", { campaignId: p.campaignId, reasons: p.reasons });
+      }
+    });
   } catch (error) {
     lastQueueTick = { ranAt: new Date().toISOString(), processed: 0, syncedCalls: 0, error: error.message || "Queue error" };
     console.error("Queue processing failed", error.message);
@@ -1988,6 +1989,7 @@ module.exports.findLeadIndex = findLeadIndex;
 module.exports.findLeadByPhone = findLeadByPhone;
 module.exports.normalizePhone = normalizePhone;
 module.exports.applyReplyToLead = applyReplyToLead;
+module.exports.saveEnvSettings = saveEnvSettings;
 module.exports.applyRetryBackoff = applyRetryBackoff;
 module.exports.dueDateForStep = dueDateForStep;
 
