@@ -540,6 +540,31 @@ async function getConvexCounts() {
   return { enabled: true, ...counts };
 }
 
+async function syncLeadSliceToConvex(db, lead) {
+  const convex = await getConvex();
+  if (!convex || !lead) return { enabled: false, activities: 0 };
+  await convex.client.mutation(convex.api.crm.upsertTenant, convexTenant());
+  await convex.client.mutation(convex.api.crm.upsertLead, convexLead(lead));
+  let activities = 0;
+  for (const activity of db.activities || []) {
+    if (activity.leadId !== lead.id) continue;
+    await convex.client.mutation(convex.api.crm.upsertActivity, convexActivity(activity));
+    activities += 1;
+  }
+  return { enabled: true, leads: 1, activities };
+}
+
+async function writeDbAndSyncLeadSlice(db, lead) {
+  if (process.env.CONVEX_URL && process.env.VERCEL) {
+    await syncLeadSliceToConvex(db, lead);
+    return;
+  }
+  await writeDb(db);
+  syncLeadSliceToConvex(db, lead).catch((error) => {
+    console.error("Background Convex lead sync failed", error);
+  });
+}
+
 async function writeDbAndSync(db) {
   if (process.env.CONVEX_URL && process.env.VERCEL) {
     // Serverless: Convex is the primary store; do not write local files.
@@ -713,11 +738,11 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
     campaignId: null,
     leadId: lead ? lead.id : null,
     channel,
-    title: `Inbound ${channel} reply${lead ? "" : " (no matching lead)"}`,
+    title: channel === "manual" ? "Manual opt-out" : `Inbound ${channel} reply${lead ? "" : " (no matching lead)"}`,
     body: String(text || ""),
     scheduledFor: "inbound",
     status: "received",
-    provider: channel === "sms" ? (providerId && providerId.startsWith("SM") ? "twilio" : "telnyx") : "retell",
+    provider: channel === "manual" ? "crm" : channel === "sms" ? (providerId && providerId.startsWith("SM") ? "twilio" : "telnyx") : "retell",
     providerId: providerId || null,
     replyToActivityId: replyToActivityId || null,
     detail: `Classified as ${classification.intent} (${classification.confidence}). ${classification.reason}.${pausedCount ? ` Paused ${pausedCount} queued activities.` : ""}${replyToActivityId ? ` Attributed to ${replyToActivityId}.` : ""}${fromNumber ? ` From: ${fromNumber}.` : ""}`,
@@ -836,7 +861,7 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
   // Branching already handled the structured intents above.
   let aiAction = "skipped";
   let aiReason = classification.intent === "unknown" ? "" : `intent=${classification.intent} routed to branching`;
-  if (lead && classification.intent === "unknown" && (channel === "sms" || channel === "email")) {
+  if (useAi && lead && classification.intent === "unknown" && (channel === "sms" || channel === "email")) {
     try {
       const campaign = findCampaignForLead(db, lead);
       const aiResult = await aiResponder.maybeRespond({
@@ -2116,8 +2141,8 @@ async function handleApi(req, res, url) {
     const lead = db.leads.find((l) => l.id === leadId);
     if (!lead) return json(res, 404, { error: "Lead not found" });
     const result = await applyReplyToLead({ db, lead, channel: "manual", text: "STOP (manual)", providerId: null, fromNumber: "", useAi: false });
-    await writeDbAndSync(db);
-    return json(res, 200, { ok: true, pausedCount: result.pausedCount });
+    await writeDbAndSyncLeadSlice(db, lead);
+    return json(res, 200, { ok: true, leadId: lead.id, optedOut: Boolean(lead.optedOut), stage: lead.stage, pausedCount: result.pausedCount });
   }
   return json(res, 404, { error: "Not found" });
 }

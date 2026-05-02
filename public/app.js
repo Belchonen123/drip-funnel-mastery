@@ -3011,15 +3011,22 @@ $("#closeLeadEditor").addEventListener("click", closeLeadEditor);
 $("#manualOptOut").addEventListener("click", async () => {
   const leadId = $("#leadEditorId").value;
   if (!leadId) return;
-  const confirmed = await confirmAction("Mark this lead as opted out and suppress future touches?", { title: "Opt out lead?", confirmLabel: "Opt out", danger: true });
+  const confirmed = await confirmAction("Mark this lead as opted out and suppress queued SMS, email, and AI-call touches? This uses the same suppression path as an SMS STOP reply, but does not send a confirmation text.", { title: "Opt out lead?", confirmLabel: "Opt out", danger: true });
   if (!confirmed) return;
+  const button = $("#manualOptOut");
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = "Opting out...";
   try {
-    await api(`/api/leads/${encodeURIComponent(leadId)}/optout`, { method: "POST" });
+    const result = await api(`/api/leads/${encodeURIComponent(leadId)}/optout`, { method: "POST", timeoutMs: 90000 });
     await refreshCrm({ skipAuthPrompt: true });
     closeLeadEditor();
-    notify("Lead opted out.", { type: "success" });
+    toast(`Lead opted out. Suppressed ${result.pausedCount || 0} queued touches.`, "success");
   } catch (error) {
-    notify(error.message, { type: "error" });
+    notify(`${error.message} The manual opt-out should finish quickly; if this repeats, refresh CRM and check whether the lead shows DNC / Opted out.`, { title: "Opt-out did not finish", type: "error" });
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
   }
 });
 $("#scoreLeadAi").addEventListener("click", (event) => scoreLeadWithAi($("#leadEditorId").value, event.currentTarget));

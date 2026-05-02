@@ -48,6 +48,23 @@ describe("applyReplyToLead - opt-out", () => {
     expect(inbound).toBeTruthy();
     expect(inbound.channel).toBe("sms");
   });
+
+  it("manual opt-out uses the same STOP suppression path without SMS provider logging", async () => {
+    const db = makeDb();
+    const result = await applyReplyToLead({ db, lead: db.leads[0], channel: "manual", text: "STOP (manual)", providerId: null, fromNumber: "", useAi: false });
+
+    expect(result.classification.intent).toBe("opt_out");
+    expect(result.pausedCount).toBe(2);
+    expect(db.leads[0].optedOut).toBe(true);
+    expect(db.leads[0].nextAction).toBe("Suppressed - do not contact");
+    expect(db.activities.find((a) => a.id === "a1").status).toBe("paused_optout");
+    expect(db.activities.find((a) => a.id === "a2").status).toBe("paused_optout");
+    expect(db.activities[0]).toMatchObject({
+      channel: "manual",
+      title: "Manual opt-out",
+      provider: "crm"
+    });
+  });
 });
 
 describe("applyReplyToLead - interested", () => {
