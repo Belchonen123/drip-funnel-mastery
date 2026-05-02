@@ -14,18 +14,21 @@
       <aside class="sidebar" aria-label="Primary">
         <div class="brand-block">
           <span class="brand-mark">DF</span>
-          <div>
+          <div class="brand-copy">
             <strong>Drip Funnel</strong>
             <small>Operator console</small>
           </div>
+          <button class="sidebar-toggle" type="button" id="toggleSidebar" aria-expanded="true" title="Collapse sidebar">
+            <span aria-hidden="true">‹</span>
+          </button>
         </div>
         <nav class="side-nav" id="appNav">
-          <button type="button" data-view="dashboard">Dashboard</button>
-          <button type="button" data-view="builder" class="is-active">Builder</button>
-          <button type="button" data-view="leads">Leads</button>
-          <button type="button" data-view="pipeline">Pipeline</button>
-          <button type="button" data-view="activity">Activity</button>
-          <button type="button" data-view="settings">Settings</button>
+          <button type="button" data-view="dashboard" data-short="D">Dashboard</button>
+          <button type="button" data-view="builder" data-short="B" class="is-active">Builder</button>
+          <button type="button" data-view="leads" data-short="L">Leads</button>
+          <button type="button" data-view="pipeline" data-short="P">Pipeline</button>
+          <button type="button" data-view="activity" data-short="A">Activity</button>
+          <button type="button" data-view="settings" data-short="S">Settings</button>
         </nav>
       </aside>
 

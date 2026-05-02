@@ -35,6 +35,7 @@ const state = {
 const $ = (selector) => document.querySelector(selector);
 const ADMIN_TOKEN_KEY = "dripFunnelAdminToken";
 const COMMAND_HEADER_COLLAPSED_KEY = "dripFunnelCommandHeaderCollapsed";
+const SIDEBAR_COLLAPSED_KEY = "dripFunnelSidebarCollapsed";
 let planBusyTimer = null;
 let planBusyStartedAt = 0;
 
@@ -2508,8 +2509,34 @@ function initCommandHeaderToggle() {
   });
 }
 
+function setSidebarCollapsed(collapsed) {
+  const button = $("#toggleSidebar");
+  document.body.classList.toggle("sidebar-collapsed", collapsed);
+  if (button) {
+    button.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    button.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
+    const icon = button.querySelector("span");
+    if (icon) icon.textContent = collapsed ? "›" : "‹";
+  }
+  try {
+    window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? "1" : "0");
+  } catch { /* localStorage can be unavailable in private contexts */ }
+}
+
+function initSidebarToggle() {
+  let collapsed = false;
+  try {
+    collapsed = window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
+  } catch { /* ignore storage failures */ }
+  setSidebarCollapsed(collapsed);
+  $("#toggleSidebar")?.addEventListener("click", () => {
+    setSidebarCollapsed(!document.body.classList.contains("sidebar-collapsed"));
+  });
+}
+
 function initNav() {
   initCommandHeaderToggle();
+  initSidebarToggle();
   document.querySelectorAll("[data-view]").forEach((button) => {
     button.addEventListener("click", () => showView(button.dataset.view));
   });
