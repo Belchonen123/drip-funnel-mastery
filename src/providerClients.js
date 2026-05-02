@@ -256,6 +256,20 @@ async function startAiCall(context, selectedAgentId) {
     }
   };
   if (agentId) payload.override_agent_id = agentId;
+
+  // Voicemail drop: when Retell detects a machine, leave a short message
+  // and hang up instead of letting the AI agent talk to dead air at
+  // ~$0.07/min. Per-campaign override > env default.
+  const vmCampaign = String((context.campaign && context.campaign.voicemailMessage) || "").trim();
+  const vmEnv = String(process.env.RETELL_VOICEMAIL_MESSAGE || "").trim();
+  const vmTemplate = vmCampaign || vmEnv;
+  if (vmTemplate) {
+    payload.voicemail_message = String(vmTemplate)
+      .replaceAll("{{lead.name}}", context.lead.name || "there")
+      .replaceAll("{{lead.company}}", context.lead.company || "")
+      .replaceAll("{{campaign.name}}", context.campaign.name || "")
+      .slice(0, 600);
+  }
   const result = await httpJson("https://api.retellai.com/v2/create-phone-call", {
     headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` },
     body: payload

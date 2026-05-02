@@ -26,6 +26,8 @@ const campaignControls = require("./src/campaignControls");
 const extractor = require("./src/extractor");
 const { buildThread } = require("./src/leadThread");
 const { scheduleCallbackFromExtraction } = require("./src/callbackScheduler");
+const sendTimeOptimizer = require("./src/sendTimeOptimizer");
+const autoPause = require("./src/autoPause");
 
 const PORT = Number(process.env.PORT || 4177);
 const ROOT = __dirname;
@@ -475,6 +477,7 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
   const now = new Date().toISOString();
   if (lead) {
     lead.repliedAt = now;
+    sendTimeOptimizer.recordReply(lead, now);
     lead.lastTouch = now;
     lead.replySentiment = classification.intent;
     lead.replyChannel = channel;
@@ -871,9 +874,13 @@ function findLeadIndex(leads, lead) {
   });
 }
 
-function dueDateForStep(startedAt, step, campaign = null) {
+function dueDateForStep(startedAt, step, campaign = null, lead = null) {
   const delay = Number.isFinite(Number(step.delayMinutes)) ? Number(step.delayMinutes) : 0;
-  const target = new Date(new Date(startedAt).getTime() + delay * 60 * 1000).toISOString();
+  let target = new Date(new Date(startedAt).getTime() + delay * 60 * 1000).toISOString();
+  // Send-time optimization: shift toward the lead's preferred reply hour
+  // BEFORE applying quiet hours (so quiet hours can still bump it later
+  // if the preferred hour happens to fall in a quiet window).
+  if (lead) target = sendTimeOptimizer.optimize(target, lead);
   return campaign ? adjustForSchedule(target, campaign) : target;
 }
 
@@ -1145,7 +1152,7 @@ async function orchestrateCampaign(payload) {
     for (let stepIndex = 0; stepIndex < campaign.steps.length; stepIndex += 1) {
       const baseStep = campaign.steps[stepIndex];
       const { step, variantIndex } = applyVariant(baseStep, mergedLead.id, `${campaignRecord.id}:${stepIndex}`);
-      const dueAt = dueDateForStep(startedAt, step, campaignRecord);
+      const dueAt = dueDateForStep(startedAt, step, campaignRecord, mergedLead);
       const activity = {
         id: id("act"),
         campaignId: campaignRecord.id,
@@ -1771,13 +1778,17 @@ async function queueTick() {
     const db = await readDb();
     const processed = await processQueuedActivities(db);
     const syncedCalls = await syncRetellCallStatuses(db);
-    if (processed || syncedCalls) {
-      await writeDbAndSync(db);
-    } else {
-      await writeDb(db);
+    // Auto-pause underperforming campaigns (env-gated, best-effort).
+    let autoPaused = { evaluated: 0, paused: [] };
+    try { autoPaused = await autoPause.evaluateAndAutoPause(db); }
+    catch (error) { console.error("auto-pause failed", error.message); }
+    const dirty = processed || syncedCalls || autoPaused.paused.length;
+    if (dirty) await writeDbAndSync(db); else await writeDb(db);
+    lastQueueTick = { ranAt: new Date().toISOString(), processed, syncedCalls, autoPaused: autoPaused.paused.length, error: "" };
+    if (dirty) sse.broadcast("queue.tick", { processed, syncedCalls, autoPaused: autoPaused.paused.length });
+    for (const p of autoPaused.paused) {
+      sse.broadcast("campaign.auto_paused", { campaignId: p.campaignId, reasons: p.reasons });
     }
-    lastQueueTick = { ranAt: new Date().toISOString(), processed, syncedCalls, error: "" };
-    if (processed || syncedCalls) sse.broadcast("queue.tick", { processed, syncedCalls });
   } catch (error) {
     lastQueueTick = { ranAt: new Date().toISOString(), processed: 0, syncedCalls: 0, error: error.message || "Queue error" };
     console.error("Queue processing failed", error.message);
