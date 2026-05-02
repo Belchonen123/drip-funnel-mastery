@@ -1448,6 +1448,10 @@ function showView(view) {
   document.querySelectorAll("[data-view]").forEach((button) => {
     button.classList.toggle("is-active", button.dataset.view === state.currentView);
   });
+  window.requestAnimationFrame(() => {
+    const scrollRoot = document.scrollingElement || document.documentElement;
+    scrollRoot.scrollTo({ top: 0, left: 0, behavior: "auto" });
+  });
 }
 
 function setCommandHeaderCollapsed(collapsed) {
