@@ -219,11 +219,59 @@
           <button class="secondary" id="refreshCrm" type="button">Refresh</button>
         </div>
         <div class="panel" id="analyticsCard" style="margin-bottom:12px;"></div>
-        <div class="crm-grid">
-          <div class="panel">
-            <h3>Leads</h3>
-            <div id="crmLeads" class="crm-list"></div>
+
+        <!-- Leads toolbar: search + filter chips + bulk action bar -->
+        <div class="panel leads-panel">
+          <div class="leads-toolbar">
+            <input type="search" id="leadSearch" class="leads-search" placeholder="Search name, email, phone, company, tags, objections...">
+            <div class="leads-filters" id="leadsFilters">
+              <button type="button" class="filter-chip is-active" data-filter="all">All</button>
+              <button type="button" class="filter-chip" data-filter="hot">Hot</button>
+              <button type="button" class="filter-chip" data-filter="replied">Replied</button>
+              <button type="button" class="filter-chip" data-filter="needs-attention">Needs attention</button>
+              <button type="button" class="filter-chip" data-filter="optedout">Opted out</button>
+            </div>
+            <div class="leads-meta">
+              <span id="leadsCount">0 leads</span>
+              <button type="button" class="secondary mini" id="rescoreAllAi" title="Re-run AI scoring on all leads with replies">AI rescore all</button>
+            </div>
           </div>
+
+          <div class="bulk-bar hidden" id="bulkBar">
+            <span id="bulkCount">0 selected</span>
+            <input type="text" id="bulkTagValue" placeholder="Tag name" class="bulk-input">
+            <button type="button" class="secondary mini" data-bulk="tag">Apply tag</button>
+            <input type="number" id="bulkScoreValue" placeholder="Score 0-100" min="0" max="100" class="bulk-input">
+            <button type="button" class="secondary mini" data-bulk="score">Set score</button>
+            <button type="button" class="secondary mini danger" data-bulk="optout">Opt out</button>
+            <button type="button" class="secondary mini danger" data-bulk="delete">Delete</button>
+            <button type="button" class="secondary mini" id="bulkClear">Clear</button>
+          </div>
+
+          <div class="leads-table-wrap">
+            <table class="leads-table" id="leadsTable">
+              <thead>
+                <tr>
+                  <th class="leads-checkbox-col"><input type="checkbox" id="bulkSelectAll" title="Select all"></th>
+                  <th>Lead</th>
+                  <th>Stage</th>
+                  <th>AI</th>
+                  <th>Score</th>
+                  <th>Last touch</th>
+                  <th>Next action</th>
+                </tr>
+              </thead>
+              <tbody id="leadsTableBody"></tbody>
+            </table>
+            <div id="crmLeads" class="hidden"></div>
+            <div id="leadsEmpty" class="empty-state hidden">
+              <strong>No leads match</strong>
+              <span>Adjust your search or filters.</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="crm-grid">
           <div class="panel">
             <h3>Activity feed</h3>
             <div id="activityFeed" class="activity-feed"></div>
@@ -291,77 +339,77 @@
     </div>
 
     <div class="modal-backdrop hidden" id="leadModal">
-      <form class="activity-editor" id="leadEditor">
-        <div class="section-title compact">
+      <div class="lead-modal-card">
+        <div class="lead-modal-head">
           <div>
-            <p class="eyebrow">CRM record</p>
-            <h2>Edit lead</h2>
+            <p class="eyebrow" id="leadModalSubtitle">CRM record</p>
+            <h2 id="leadModalTitle">Lead</h2>
+            <div class="lead-modal-chips" id="leadModalChips"></div>
           </div>
-          <button class="icon-button" type="button" id="closeLeadEditor" title="Close">x</button>
+          <div class="lead-modal-actions">
+            <button class="secondary mini" type="button" id="leadActionAiScore" title="Run AI scoring on this lead">AI score</button>
+            <button class="secondary mini danger" type="button" id="leadActionOptOut" title="Manually mark this lead as opted out">Opt out</button>
+            <button class="icon-button" type="button" id="closeLeadEditor" title="Close">x</button>
+          </div>
         </div>
-        <input id="leadEditorId" type="hidden">
-        <div class="field-grid">
-          <label>
-            Name
-            <input id="leadEditorName">
-          </label>
-          <label>
-            Company
-            <input id="leadEditorCompany">
-          </label>
-          <label>
-            Email
-            <input id="leadEditorEmail">
-          </label>
-          <label>
-            Phone
-            <input id="leadEditorPhone">
-          </label>
-          <label>
-            Stage
-            <select id="leadEditorStage">
-              <option>New</option>
-              <option>Queued</option>
-              <option>In sequence</option>
-              <option>Call completed</option>
-              <option>Call not connected</option>
-              <option>Email captured</option>
-              <option>Engaged</option>
-              <option>Qualified</option>
-              <option>Won</option>
-              <option>Lost</option>
-            </select>
-          </label>
-          <label>
-            Score
-            <input id="leadEditorScore" type="number" min="0" max="100">
-          </label>
-          <label>
-            Source
-            <input id="leadEditorSource" placeholder="CSV, website, referral">
-          </label>
-          <label>
-            Owner
-            <input id="leadEditorOwner" placeholder="Team member">
-          </label>
+
+        <div class="lead-modal-tabs" role="tablist">
+          <button type="button" class="lead-tab is-active" role="tab" data-leadtab="history">History</button>
+          <button type="button" class="lead-tab" role="tab" data-leadtab="facts">Facts</button>
+          <button type="button" class="lead-tab" role="tab" data-leadtab="edit">Edit</button>
         </div>
-        <label>
-          Tags
-          <input id="leadEditorTags" placeholder="hot, buyer, follow-up">
-        </label>
-        <label>
-          Next action
-          <input id="leadEditorNextAction">
-        </label>
-        <label>
-          Notes
-          <textarea id="leadEditorNotes" rows="6"></textarea>
-        </label>
-        <button class="launch" type="submit">
-          <span>Save lead</span>
-          <small>Update CRM record</small>
-        </button>
-      </form>
+
+        <div class="lead-tab-panel is-active" data-leadpanel="history">
+          <div id="leadHistoryThread" class="lead-thread">
+            <div class="empty-state compact-empty"><strong>Loading…</strong></div>
+          </div>
+        </div>
+
+        <div class="lead-tab-panel" data-leadpanel="facts">
+          <div id="leadFactsScalars" class="facts-grid"></div>
+          <div id="leadFactsLists" class="facts-lists"></div>
+        </div>
+
+        <div class="lead-tab-panel" data-leadpanel="edit">
+          <form id="leadEditor">
+            <input id="leadEditorId" type="hidden">
+            <div class="field-grid">
+              <label>Name <input id="leadEditorName"></label>
+              <label>Company <input id="leadEditorCompany"></label>
+              <label>Email <input id="leadEditorEmail"></label>
+              <label>Phone <input id="leadEditorPhone"></label>
+              <label>Stage
+                <select id="leadEditorStage">
+                  <option>New</option>
+                  <option>Queued</option>
+                  <option>In sequence</option>
+                  <option>Hot lead</option>
+                  <option>Call completed</option>
+                  <option>Call not connected</option>
+                  <option>Email captured</option>
+                  <option>Replied</option>
+                  <option>Engaged</option>
+                  <option>Qualified</option>
+                  <option>Declined</option>
+                  <option>Opted out</option>
+                  <option>Won</option>
+                  <option>Lost</option>
+                </select>
+              </label>
+              <label>Score <input id="leadEditorScore" type="number" min="0" max="100"></label>
+              <label>Source <input id="leadEditorSource" placeholder="CSV, website, referral"></label>
+              <label>Owner <input id="leadEditorOwner" placeholder="Team member"></label>
+            </div>
+            <label>Tags <input id="leadEditorTags" placeholder="hot, buyer, follow-up"></label>
+            <label>Next action <input id="leadEditorNextAction"></label>
+            <label>Notes <textarea id="leadEditorNotes" rows="6"></textarea></label>
+            <button class="launch" type="submit">
+              <span>Save lead</span>
+              <small>Update CRM record</small>
+            </button>
+          </form>
+        </div>
+      </div>
     </div>
 
     <script src="/app.js"></script>
