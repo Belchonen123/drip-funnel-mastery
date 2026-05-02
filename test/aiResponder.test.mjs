@@ -133,6 +133,104 @@ describe("aiResponder.status", () => {
   });
 });
 
+describe("leadFactsBlock - context enrichment", () => {
+  it("includes every populated fact field", () => {
+    const block = ai.leadFactsBlock({
+      name: "Ada", title: "VP Marketing", company: "Acme",
+      industry: "SaaS", companySize: "50",
+      location: "NYC", timezone: "America/New_York",
+      bestTime: "afternoons", decisionTimeline: "Q3", budget: "under $5k",
+      objections: ["already use HubSpot"], competitors: ["HubSpot"],
+      mentionedTopics: ["pricing", "demo"],
+      aiStage: "hot", aiIntent: "evaluate", aiReason: "asked for demo",
+      replySentiment: "interested"
+    });
+    expect(block).toContain("Ada");
+    expect(block).toContain("VP Marketing");
+    expect(block).toContain("America/New_York");
+    expect(block.toLowerCase()).toContain("decision timeline");
+    expect(block.toLowerCase()).toContain("budget hint");
+    expect(block).toContain("HubSpot");
+    expect(block.toLowerCase()).toContain("hot");
+    expect(block.toLowerCase()).toContain("evaluate");
+  });
+
+  it("returns empty string for null lead", () => {
+    expect(ai.leadFactsBlock(null)).toBe("");
+  });
+
+  it("only includes lines for present fields", () => {
+    const block = ai.leadFactsBlock({ name: "Ada" });
+    expect(block).toContain("Ada");
+    expect(block).not.toContain("Industry");
+    expect(block).not.toContain("Budget");
+  });
+});
+
+describe("campaignBlock - context enrichment", () => {
+  it("includes every populated campaign field plus booking link", () => {
+    const block = ai.campaignBlock({
+      name: "Q2 Reactivation", goal: "book demos", tone: "warm",
+      audience: "SMB founders", offer: "free audit",
+      summary: "Reactivate dormant leads with a quick audit",
+      bookingUrl: "https://cal.com/test"
+    });
+    expect(block).toContain("Q2 Reactivation");
+    expect(block).toContain("warm");
+    expect(block).toContain("free audit");
+    expect(block).toContain("https://cal.com/test");
+  });
+
+  it("handles null campaign", () => {
+    expect(ai.campaignBlock(null)).toMatch(/none/i);
+  });
+});
+
+describe("recentCallSummaries", () => {
+  it("pulls Retell call summaries for the lead", () => {
+    const db = { activities: [
+      { leadId: "L", channel: "call", callSummary: "Asked about pricing and timeline" },
+      { leadId: "L", channel: "call", callSummary: "Wants integration with HubSpot" },
+      { leadId: "L", channel: "sms", body: "ignored" },
+      { leadId: "OTHER", channel: "call", callSummary: "wrong lead" }
+    ]};
+    const out = ai.recentCallSummaries(db, "L");
+    expect(out).toContain("Asked about pricing");
+    expect(out).toContain("HubSpot");
+    expect(out).not.toContain("wrong lead");
+  });
+
+  it("returns empty string when no calls exist", () => {
+    expect(ai.recentCallSummaries({ activities: [] }, "L")).toBe("");
+  });
+});
+
+describe("responderMode", () => {
+  let prev;
+  beforeEach(() => { prev = process.env.AI_AUTORESPONDER_MODE; });
+  afterEach(() => {
+    if (prev === undefined) delete process.env.AI_AUTORESPONDER_MODE;
+    else process.env.AI_AUTORESPONDER_MODE = prev;
+  });
+
+  it("defaults to balanced", () => {
+    delete process.env.AI_AUTORESPONDER_MODE;
+    expect(ai.responderMode()).toBe("balanced");
+  });
+
+  it("accepts aggressive and conservative", () => {
+    process.env.AI_AUTORESPONDER_MODE = "aggressive";
+    expect(ai.responderMode()).toBe("aggressive");
+    process.env.AI_AUTORESPONDER_MODE = "conservative";
+    expect(ai.responderMode()).toBe("conservative");
+  });
+
+  it("falls back to balanced for unknown values", () => {
+    process.env.AI_AUTORESPONDER_MODE = "yolo";
+    expect(ai.responderMode()).toBe("balanced");
+  });
+});
+
 describe("aiResponder.maybeRespond", () => {
   let prevFlag, prevKey;
   beforeEach(() => {
