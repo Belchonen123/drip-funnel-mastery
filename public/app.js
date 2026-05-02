@@ -11,7 +11,7 @@ const state = {
   planGenerationPromise: null,
   crmDb: { campaigns: [], leads: [], activities: [] },
   analytics: null,
-  currentView: "dashboard",
+  currentView: "builder",
   leadSearch: "",
   leadStageFilter: "",
   leadSortDesc: true,
@@ -1072,7 +1072,7 @@ async function refreshCrm(options = {}) {
 }
 
 function showView(view) {
-  state.currentView = view || "dashboard";
+  state.currentView = view || "builder";
   document.querySelectorAll("[data-view-panel]").forEach((panel) => {
     panel.classList.toggle("is-active", panel.dataset.viewPanel === state.currentView);
   });
@@ -1411,7 +1411,7 @@ async function boot() {
   ]);
   connectLiveUpdates();
   setLeadMode("bulk");
-  showView("dashboard");
+  showView("builder");
 }
 
 $("#addLead").addEventListener("click", () => addLead());
