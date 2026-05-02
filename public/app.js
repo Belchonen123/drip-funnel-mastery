@@ -12,6 +12,7 @@ const state = {
 };
 
 const $ = (selector) => document.querySelector(selector);
+const ADMIN_TOKEN_KEY = "dripFunnelAdminToken";
 
 function escapeHtml(value) {
   return String(value || "")
@@ -773,17 +774,31 @@ async function rewriteCurrentActivity(button) {
 
 async function api(path, options = {}) {
   const timeoutMs = options.timeoutMs || 45000;
+  const { timeoutMs: _timeoutMs, headers = {}, skipAuthPrompt = false, ...fetchOptions } = options;
+  const baseHeaders = { "content-type": "application/json", ...headers };
+  const token = sessionStorage.getItem(ADMIN_TOKEN_KEY);
+  if (token && !baseHeaders.authorization && !baseHeaders.Authorization) {
+    baseHeaders.authorization = `Bearer ${token}`;
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const { timeoutMs: _timeoutMs, headers = {}, ...fetchOptions } = options;
   try {
     const response = await fetch(path, {
       ...fetchOptions,
-      headers: { "content-type": "application/json", ...headers },
+      headers: baseHeaders,
       signal: fetchOptions.signal || controller.signal
     });
     const text = await response.text();
     const json = text ? JSON.parse(text) : {};
+    if (response.status === 401 && !skipAuthPrompt) {
+      sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+      const nextToken = await promptAdminToken();
+      if (nextToken) {
+        sessionStorage.setItem(ADMIN_TOKEN_KEY, nextToken);
+        return api(path, { ...options, skipAuthPrompt: true });
+      }
+    }
     if (!response.ok) throw new Error(json.error || "Request failed.");
     return json;
   } catch (error) {
@@ -792,6 +807,15 @@ async function api(path, options = {}) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+function promptAdminToken() {
+  return dialog({
+    title: "Admin token needed",
+    message: "This action reads or changes protected CRM data. Enter the admin API token for this Vercel app.",
+    input: { type: "password", label: "Admin API token", placeholder: "Bearer token" },
+    confirmLabel: "Unlock"
+  });
 }
 
 async function refreshCrm() {
@@ -871,7 +895,7 @@ function dialog({ title = "", message = "", input = null, confirmLabel = "OK", c
         ${title ? `<h3 id="dlg-title" class="dlg-title">${escapeHtml(title)}</h3>` : ""}
         ${message ? `<p class="dlg-message">${escapeHtml(message).replaceAll("\n", "<br>")}</p>` : ""}
         ${input ? `<label class="dlg-label" for="${inputId}">${escapeHtml(input.label || "")}</label>
-          <input id="${inputId}" class="dlg-input" type="text" value="${escapeHtml(input.defaultValue || "")}" placeholder="${escapeHtml(input.placeholder || "")}" />` : ""}
+          <input id="${inputId}" class="dlg-input" type="${escapeHtml(input.type || "text")}" value="${escapeHtml(input.defaultValue || "")}" placeholder="${escapeHtml(input.placeholder || "")}" autocomplete="off" />` : ""}
         <div class="dlg-actions">
           ${hideCancel ? "" : `<button type="button" class="secondary" data-act="cancel">${escapeHtml(cancelLabel)}</button>`}
           <button type="button" class="${danger ? "launch dlg-danger" : "launch"}" data-act="confirm">${escapeHtml(confirmLabel)}</button>

@@ -52,6 +52,7 @@ module.exports = [
         URLSearchParams: "readonly",
         location: "readonly",
         navigator: "readonly",
+        sessionStorage: "readonly",
         Blob: "readonly",
         URL: "readonly"
       }
