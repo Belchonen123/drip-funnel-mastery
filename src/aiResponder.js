@@ -108,18 +108,26 @@ async function askClaude({ lead, campaign, replyText, history }) {
  * log. Always returns; never throws.
  */
 async function maybeRespond({ db, lead, campaign, channel, replyText, sendSms, sendEmail }) {
-  if (!isEnabled()) return { action: "skipped", reason: "AI_AUTORESPONDER not enabled" };
-  if (!lead) return { action: "skipped", reason: "no lead match" };
-  if (!campaign) return { action: "skipped", reason: "no campaign context" };
+  if (!isEnabled()) return { action: "skipped", reason: "AI_AUTORESPONDER not enabled (set AI_AUTORESPONDER=1 + ANTHROPIC_API_KEY)" };
+  if (!lead) return { action: "skipped", reason: "no lead match (inbound from unknown number/email)" };
   if (channel !== "sms" && channel !== "email") return { action: "skipped", reason: `channel ${channel} not supported` };
 
+  // Synthesize a stub campaign if the lead has none - AI can still reply
+  // sensibly with just the lead context. Better than silently skipping.
+  const effectiveCampaign = campaign || {
+    name: "Direct conversation",
+    goal: "have a helpful conversation and book a next step if appropriate",
+    offer: "",
+    tone: "warm and professional"
+  };
+
   const turns = countAiTurns(db, lead.id);
-  if (turns >= maxTurns()) return { action: "handoff", reason: `turn cap reached (${turns})` };
+  if (turns >= maxTurns()) return { action: "handoff", reason: `turn cap reached (${turns}/${maxTurns()})` };
 
   const history = recentConversation(db, lead.id);
   let decision;
   try {
-    decision = await askClaude({ lead, campaign, replyText, history });
+    decision = await askClaude({ lead, campaign: effectiveCampaign, replyText, history });
   } catch (error) {
     return { action: "handoff", reason: `claude exception: ${error.message}` };
   }
@@ -146,4 +154,23 @@ async function maybeRespond({ db, lead, campaign, channel, replyText, sendSms, s
   };
 }
 
-module.exports = { maybeRespond, isEnabled, countAiTurns, recentConversation };
+function status() {
+  const flag = String(process.env.AI_AUTORESPONDER || "").trim();
+  const hasKey = Boolean(String(process.env.ANTHROPIC_API_KEY || "").trim());
+  const enabled = isEnabled();
+  return {
+    enabled,
+    flagSet: flag === "1",
+    flagValue: flag || "(unset)",
+    anthropicKeySet: hasKey,
+    maxTurnsPerLead: maxTurns(),
+    note: enabled
+      ? "Active. Fires only on intent=unknown SMS/email replies; opt_out/interested/declined go to branching."
+      : !flag ? "Disabled - set AI_AUTORESPONDER=1"
+      : flag !== "1" ? `Disabled - AI_AUTORESPONDER is "${flag}", must be exactly "1"`
+      : !hasKey ? "Disabled - ANTHROPIC_API_KEY not set"
+      : "Disabled (unknown reason)"
+  };
+}
+
+module.exports = { maybeRespond, isEnabled, countAiTurns, recentConversation, status };
