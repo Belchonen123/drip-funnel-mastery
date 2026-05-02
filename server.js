@@ -31,6 +31,10 @@ const autoPause = require("./src/autoPause");
 const { generateFromUrl } = require("./src/urlCampaignGenerator");
 const leadDedupe = require("./src/leadDedupe");
 const replyAttribution = require("./src/replyAttribution");
+const { searchLeads } = require("./src/leadSearch");
+const segments = require("./src/segments");
+const bulkLeadActions = require("./src/bulkLeadActions");
+const campaignTemplates = require("./src/campaignTemplates");
 
 const PORT = Number(process.env.PORT || 4177);
 const ROOT = __dirname;
@@ -1758,6 +1762,84 @@ async function handleApi(req, res, url) {
         optedOutAt: lead.optedOutAt || ""
       }
     });
+  }
+  if (req.method === "POST" && url.pathname === "/api/leads/search") {
+    const payload = await body(req);
+    const db = await readDb();
+    const { limit, offset, ...query } = payload || {};
+    return json(res, 200, searchLeads(db.leads || [], query, { limit, offset }));
+  }
+  if (req.method === "POST" && url.pathname === "/api/leads/bulk") {
+    const payload = await body(req);
+    const db = await readDb();
+    const result = bulkLeadActions.applyBulk(db, payload && payload.leadIds, payload && payload.action, payload && payload.value);
+    await writeDbAndSync(db);
+    sse.broadcast("leads.bulk_action", { action: payload && payload.action, applied: result.applied });
+    return json(res, 200, result);
+  }
+  if (req.method === "GET" && url.pathname === "/api/segments") {
+    const db = await readDb();
+    return json(res, 200, { segments: segments.listSegments(db) });
+  }
+  if (req.method === "POST" && url.pathname === "/api/segments") {
+    const payload = await body(req);
+    const db = await readDb();
+    const seg = segments.createSegment(db, payload || {});
+    await writeDbAndSync(db);
+    return json(res, 201, seg);
+  }
+  if (req.method === "PATCH" && url.pathname.match(/^\/api\/segments\/[^/]+$/)) {
+    const segId = decodeURIComponent(url.pathname.split("/")[3]);
+    const payload = await body(req);
+    const db = await readDb();
+    const updated = segments.updateSegment(db, segId, payload || {});
+    if (!updated) return json(res, 404, { error: "Segment not found" });
+    await writeDbAndSync(db);
+    return json(res, 200, updated);
+  }
+  if (req.method === "DELETE" && url.pathname.match(/^\/api\/segments\/[^/]+$/)) {
+    const segId = decodeURIComponent(url.pathname.split("/")[3]);
+    const db = await readDb();
+    const deleted = segments.deleteSegment(db, segId);
+    if (!deleted) return json(res, 404, { error: "Segment not found" });
+    await writeDbAndSync(db);
+    return json(res, 200, { ok: true });
+  }
+  if (req.method === "GET" && url.pathname.match(/^\/api\/segments\/[^/]+\/leads$/)) {
+    const segId = decodeURIComponent(url.pathname.split("/")[3]);
+    const db = await readDb();
+    const leads = segments.segmentLeads(db, segId);
+    if (leads === null) return json(res, 404, { error: "Segment not found" });
+    return json(res, 200, { count: leads.length, leads: leads.map(leadSnapshot) });
+  }
+  if (req.method === "GET" && url.pathname === "/api/campaign-templates") {
+    const db = await readDb();
+    return json(res, 200, { templates: campaignTemplates.listTemplates(db) });
+  }
+  if (req.method === "POST" && url.pathname === "/api/campaign-templates") {
+    const payload = await body(req);
+    const db = await readDb();
+    const tpl = payload && payload.fromCampaignId
+      ? campaignTemplates.saveFromCampaign(db, String(payload.fromCampaignId), { name: payload.name, description: payload.description })
+      : campaignTemplates.createTemplate(db, payload || {});
+    await writeDbAndSync(db);
+    return json(res, 201, tpl);
+  }
+  if (req.method === "DELETE" && url.pathname.match(/^\/api\/campaign-templates\/[^/]+$/)) {
+    const tplId = decodeURIComponent(url.pathname.split("/")[3]);
+    const db = await readDb();
+    const deleted = campaignTemplates.deleteTemplate(db, tplId);
+    if (!deleted) return json(res, 404, { error: "Template not found" });
+    await writeDbAndSync(db);
+    return json(res, 200, { ok: true });
+  }
+  if (req.method === "POST" && url.pathname.match(/^\/api\/campaign-templates\/[^/]+\/instantiate$/)) {
+    const tplId = decodeURIComponent(url.pathname.split("/")[3]);
+    const payload = await body(req);
+    const db = await readDb();
+    const inst = campaignTemplates.instantiate(db, tplId, payload || {});
+    if (!inst) return json(res, 404, { error: "Template not found" });
+    return json(res, 200, inst);
   }
   if (req.method === "POST" && url.pathname === "/api/leads/rescore") {
     const db = await readDb();
