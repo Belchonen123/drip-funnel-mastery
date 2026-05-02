@@ -1161,6 +1161,13 @@ button:active {
   line-height: 1.45;
 }
 
+.activity-target {
+  margin: 2px 0 5px;
+  color: var(--ink) !important;
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
 .activity-meta {
   margin-top: 4px;
   color: var(--subtle) !important;

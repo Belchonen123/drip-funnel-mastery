@@ -1401,6 +1401,34 @@ async function autoFillTouchMapFromPlan(sourceStatus, button) {
   return ok;
 }
 
+function crmLeadById(leadId) {
+  if (!leadId) return null;
+  return (state.crmDb.leads || []).find((lead) => lead.id === leadId) || null;
+}
+
+function crmCampaignById(campaignId) {
+  if (!campaignId) return null;
+  return (state.crmDb.campaigns || []).find((campaign) => campaign.id === campaignId) || null;
+}
+
+function activityTargetLine(activity) {
+  const lead = crmLeadById(activity.leadId);
+  const campaign = crmCampaignById(activity.campaignId);
+  const channel = String(activity.channel || "").toLowerCase();
+  const phone = activity.to || activity.phone || lead?.phone || "";
+  const email = activity.email || lead?.email || "";
+  const target = channel === "email"
+    ? email || phone
+    : channel === "sms" || channel === "call"
+      ? phone || email
+      : phone || email;
+  const parts = [];
+  if (lead?.name) parts.push(`Lead: ${lead.name}`);
+  if (target) parts.push(`To: ${target}`);
+  if (campaign?.name || activity.campaignName) parts.push(`Campaign: ${campaign?.name || activity.campaignName}`);
+  return parts.join(" | ");
+}
+
 function activityMarkup(activity) {
   const fullText = String(activity.detail || activity.body || "");
   const excerpt = fullText.slice(0, 220);
@@ -1416,11 +1444,13 @@ function activityMarkup(activity) {
         : provider === "callback"
           ? `Callback scheduled - ${relativeDate(activity.dueAt || activity.createdAt)}`
           : channelLabel(activity.channel);
+  const targetLine = activityTargetLine(activity);
   return `
     <article class="activity activity-${escapeHtml(activity.channel || "crm")} ${isLog ? "activity-log" : ""} ${isCallback ? "activity-callback" : ""}" data-activity-id="${escapeHtml(activity.id)}" tabindex="0" title="Edit touch">
       ${isLog || isCallback ? `<span class="badge crm">${escapeHtml(label)}</span>` : badge(activity.channel)}
       <div>
         <h3>${escapeHtml(activity.title || "Activity")}</h3>
+        ${targetLine ? `<p class="activity-target">${escapeHtml(targetLine)}</p>` : ""}
         <p>${lineBreaks(excerpt)}${fullText.length > 220 ? "..." : ""}</p>
         <p class="activity-meta">${escapeHtml(provider)}${activity.dueAt ? ` - due ${escapeHtml(compactDate(activity.dueAt))}` : ""}</p>
       </div>
