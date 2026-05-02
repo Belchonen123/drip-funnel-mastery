@@ -5,6 +5,7 @@ const { applyReplyToLead, normalizePhone, findLeadByPhone } = require("../server
 
 function makeDb() {
   return {
+    campaigns: [],
     leads: [
       { id: "lead_1", name: "Ada", phone: "+1 (555) 123-4567", email: "", stage: "In sequence" }
     ],
@@ -18,7 +19,7 @@ function makeDb() {
 }
 
 describe("normalizePhone / findLeadByPhone", () => {
-  it("strips formatting before matching", () => {
+  it("strips formatting before matching", async () => {
     const db = makeDb();
     expect(normalizePhone("+1 (555) 123-4567")).toBe("+15551234567");
     expect(findLeadByPhone(db.leads, "5551234567")).toBe(-1);
@@ -27,9 +28,9 @@ describe("normalizePhone / findLeadByPhone", () => {
 });
 
 describe("applyReplyToLead - opt-out", () => {
-  it("flags lead, suppresses queued activities, leaves other leads alone", () => {
+  it("flags lead, suppresses queued activities, leaves other leads alone", async () => {
     const db = makeDb();
-    const result = applyReplyToLead({ db, lead: db.leads[0], channel: "sms", text: "STOP", providerId: "SMx", fromNumber: "+15551234567" });
+    const result = await applyReplyToLead({ db, lead: db.leads[0], channel: "sms", text: "STOP", providerId: "SMx", fromNumber: "+15551234567" });
 
     expect(result.classification.intent).toBe("opt_out");
     expect(result.pausedCount).toBe(2);
@@ -49,9 +50,9 @@ describe("applyReplyToLead - opt-out", () => {
 });
 
 describe("applyReplyToLead - interested", () => {
-  it("marks Hot lead and pauses for human handoff", () => {
+  it("marks Hot lead and pauses for human handoff", async () => {
     const db = makeDb();
-    const result = applyReplyToLead({ db, lead: db.leads[0], channel: "sms", text: "Yes please", providerId: "SMx", fromNumber: "+15551234567" });
+    const result = await applyReplyToLead({ db, lead: db.leads[0], channel: "sms", text: "Yes please", providerId: "SMx", fromNumber: "+15551234567" });
 
     expect(result.classification.intent).toBe("interested");
     expect(db.leads[0].stage).toBe("Hot lead");
@@ -63,9 +64,9 @@ describe("applyReplyToLead - interested", () => {
 });
 
 describe("applyReplyToLead - unknown", () => {
-  it("logs reply but does not pause queued activities", () => {
+  it("logs reply but does not pause queued activities", async () => {
     const db = makeDb();
-    const result = applyReplyToLead({ db, lead: db.leads[0], channel: "sms", text: "huh?", providerId: "SMx", fromNumber: "+15551234567" });
+    const result = await applyReplyToLead({ db, lead: db.leads[0], channel: "sms", text: "huh?", providerId: "SMx", fromNumber: "+15551234567", useAi: false });
 
     expect(result.classification.intent).toBe("unknown");
     expect(result.pausedCount).toBe(0);
@@ -76,9 +77,9 @@ describe("applyReplyToLead - unknown", () => {
 });
 
 describe("applyReplyToLead - unmatched lead", () => {
-  it("still logs the inbound reply with leadId null", () => {
+  it("still logs the inbound reply with leadId null", async () => {
     const db = makeDb();
-    const result = applyReplyToLead({ db, lead: null, channel: "sms", text: "hello", providerId: "SMx", fromNumber: "+19999999999" });
+    const result = await applyReplyToLead({ db, lead: null, channel: "sms", text: "hello", providerId: "SMx", fromNumber: "+19999999999", useAi: false });
     expect(result.classification.intent).toBe("unknown");
     expect(db.activities[0].leadId).toBeNull();
     expect(db.activities[0].title).toMatch(/no matching lead/);

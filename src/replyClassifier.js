@@ -80,4 +80,49 @@ function isOptOut(text) {
   return classifyReply(text).intent === "opt_out";
 }
 
-module.exports = { classifyReply, isOptOut };
+// Optional AI fallback: only invoked for "unknown" replies and only when an
+// API key is available. Returns the regex result on any failure so the
+// pipeline never blocks on AI.
+async function classifyReplyWithAi(text, { campaign, lead } = {}) {
+  const base = classifyReply(text);
+  if (base.intent !== "unknown") return base;
+  if (!process.env.ANTHROPIC_API_KEY) return base;
+
+  const { httpJson } = require("./providerClients");
+  const prompt = [
+    "Classify the following inbound message from a sales lead.",
+    "Return ONLY a JSON object: {\"intent\":\"opt_out|interested|declined|unknown\",\"confidence\":0..1,\"reason\":\"short\"}.",
+    "opt_out = the lead wants to stop receiving messages.",
+    "interested = the lead is open to continuing or learning more.",
+    "declined = the lead is not interested but did not opt out.",
+    "unknown = anything else (questions, scheduling notes, ambiguous).",
+    "",
+    `Campaign: ${(campaign && campaign.name) || ""}`,
+    `Lead: ${(lead && lead.name) || ""}`,
+    `Message: ${String(text || "").slice(0, 500)}`
+  ].join("\n");
+
+  const result = await httpJson("https://api.anthropic.com/v1/messages", {
+    headers: {
+      "x-api-key": process.env.ANTHROPIC_API_KEY,
+      "anthropic-version": "2023-06-01"
+    },
+    body: {
+      model: process.env.ANTHROPIC_MODEL || "claude-sonnet-4-5",
+      max_tokens: 200,
+      temperature: 0,
+      messages: [{ role: "user", content: prompt }]
+    }
+  });
+  if (!result.ok) return base;
+  const text2 = (result.json.content || []).map((p) => p.text || "").join("").trim();
+  const match = text2.match(/\{[\s\S]*\}/);
+  if (!match) return base;
+  let parsed;
+  try { parsed = JSON.parse(match[0]); } catch { return base; }
+  const intent = ["opt_out", "interested", "declined", "unknown"].includes(parsed.intent) ? parsed.intent : "unknown";
+  const confidence = Number.isFinite(Number(parsed.confidence)) ? Math.max(0, Math.min(1, Number(parsed.confidence))) : 0.5;
+  return { intent, confidence, reason: `ai: ${String(parsed.reason || "").slice(0, 120)}` };
+}
+
+module.exports = { classifyReply, classifyReplyWithAi, isOptOut };
