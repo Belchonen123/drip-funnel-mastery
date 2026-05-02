@@ -22,7 +22,9 @@
   ],
   "license": "UNLICENSED",
   "dependencies": {
-    "convex": "^1.37.0"
+    "convex": "^1.37.0",
+    "express": "^5.2.1",
+    "zod": "^4.4.2"
   },
   "devDependencies": {
     "eslint": "^9.0.0",

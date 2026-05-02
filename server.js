@@ -12,6 +12,7 @@ const { computeAnalytics } = require("./src/analytics");
 const { applyVariant } = require("./src/variants");
 const { computeLeadScore, rescoreAll } = require("./src/scoring");
 const { emitEvent } = require("./src/outbox");
+const { validate, schemas } = require("./src/schemas");
 
 const PORT = Number(process.env.PORT || 4177);
 const ROOT = __dirname;
@@ -1088,7 +1089,7 @@ async function handleApi(req, res, url) {
     return json(res, 200, getSettingsSummary());
   }
   if (req.method === "POST" && url.pathname === "/api/settings") {
-    return json(res, 200, await saveEnvSettings(await body(req)));
+    return json(res, 200, await saveEnvSettings(validate(schemas.settings, await body(req))));
   }
   if (req.method === "GET" && url.pathname === "/api/crm") {
     return json(res, 200, await readDb());
@@ -1142,7 +1143,7 @@ async function handleApi(req, res, url) {
   }
   if (req.method === "PUT" && url.pathname.startsWith("/api/leads/")) {
     const leadId = decodeURIComponent(url.pathname.split("/").pop());
-    const payload = await body(req);
+    const payload = validate(schemas.leadUpdate, await body(req));
     const db = await readDb();
     const leadIndex = db.leads.findIndex((item) => item.id === leadId);
     if (leadIndex < 0) return json(res, 404, { error: "Lead not found" });
@@ -1175,7 +1176,7 @@ async function handleApi(req, res, url) {
   }
   if (req.method === "PUT" && url.pathname.startsWith("/api/activities/")) {
     const activityId = decodeURIComponent(url.pathname.split("/").pop());
-    const payload = await body(req);
+    const payload = validate(schemas.activityUpdate, await body(req));
     const db = await readDb();
     const activity = db.activities.find((item) => item.id === activityId);
     if (!activity) return json(res, 404, { error: "Activity not found" });
@@ -1223,7 +1224,7 @@ async function handleApi(req, res, url) {
     return json(res, 200, await listRetellPhoneNumbers());
   }
   if (req.method === "POST" && url.pathname === "/api/campaigns/preview") {
-    const payload = await body(req);
+    const payload = validate(schemas.preview, await body(req));
     const desiredSteps = Number.isFinite(Number(payload.desiredSteps)) ? Number(payload.desiredSteps) : 12;
     const mode = String(payload.mode || "").trim().toLowerCase();
     return json(res, 200, {
@@ -1236,7 +1237,7 @@ async function handleApi(req, res, url) {
     });
   }
   if (req.method === "POST" && url.pathname === "/api/campaigns/step-generate") {
-    const payload = await body(req);
+    const payload = validate(schemas.stepGenerate, await body(req));
     const step = await generateStepWithClaude({
       channel: String(payload.channel || "").trim(),
       instruction: String(payload.instruction || "").trim(),
@@ -1249,10 +1250,10 @@ async function handleApi(req, res, url) {
     return json(res, 200, { step });
   }
   if (req.method === "POST" && url.pathname === "/api/campaigns") {
-    return json(res, 201, await orchestrateCampaign(await body(req)));
+    return json(res, 201, await orchestrateCampaign(validate(schemas.campaignCreate, await body(req))));
   }
   if (req.method === "POST" && url.pathname === "/api/calls/start") {
-    return json(res, 201, await startSingleCall(await body(req)));
+    return json(res, 201, await startSingleCall(validate(schemas.callStart, await body(req))));
   }
   if (req.method === "POST" && url.pathname === "/api/retell-webhook") {
     const rawBuf = await readLimited(req, MAX_JSON_BYTES);
