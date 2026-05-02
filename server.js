@@ -6,6 +6,7 @@ const { existsSync, mkdirSync, readFileSync } = require("node:fs");
 const { URL } = require("node:url");
 const { buildCampaign, buildCampaignFast, rewriteActivityWithClaude, generateStepWithClaude } = require("./src/campaignEngine");
 const { ENV_KEYS, sendEmail, sendSms, startAiCall, getAiCall, listRetellAgents, listRetellPhoneNumbers, providerStatus } = require("./src/providerClients");
+const { classifyReply } = require("./src/replyClassifier");
 
 const PORT = Number(process.env.PORT || 4177);
 const ROOT = __dirname;
@@ -18,7 +19,12 @@ let convexClient = null;
 let convexApi = null;
 let lastQueueTick = { ranAt: null, processed: 0, syncedCalls: 0, error: "" };
 let queueTickRunning = false;
-const PUBLIC_API_PATHS = new Set(["/api/health", "/api/retell-webhook"]);
+const PUBLIC_API_PATHS = new Set([
+  "/api/health",
+  "/api/retell-webhook",
+  "/api/sms-webhook/twilio",
+  "/api/sms-webhook/telnyx"
+]);
 
 loadEnv();
 // On serverless platforms (ex: Vercel), the code filesystem can be read-only.
@@ -394,6 +400,108 @@ function checkApiAuth(req, url) {
   return timingSafeEqualStr(match[1].trim(), token);
 }
 
+function normalizePhone(value) {
+  return String(value || "").replace(/[^\d+]/g, "");
+}
+
+function findLeadByPhone(leads, phone) {
+  const target = normalizePhone(phone);
+  if (!target) return -1;
+  return leads.findIndex((lead) => normalizePhone(lead.phone) === target);
+}
+
+function verifyTwilioSignature(req, fullUrl, params) {
+  const token = String(process.env.TWILIO_AUTH_TOKEN || "").trim();
+  if (!token) return true; // skip when not configured
+  const sig = String(req.headers["x-twilio-signature"] || "").trim();
+  if (!sig) return false;
+  const sortedKeys = Object.keys(params).sort();
+  const data = sortedKeys.reduce((acc, key) => acc + key + params[key], fullUrl);
+  const expected = crypto.createHmac("sha1", token).update(data).digest("base64");
+  try {
+    return crypto.timingSafeEqual(Buffer.from(sig, "utf8"), Buffer.from(expected, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+function verifyTelnyxSecret(url) {
+  const expected = String(process.env.TELNYX_INBOUND_SECRET || "").trim();
+  if (!expected) return true;
+  const provided = String(url.searchParams.get("secret") || "").trim();
+  return timingSafeEqualStr(provided, expected);
+}
+
+function parseFormBody(text) {
+  const out = {};
+  const params = new URLSearchParams(text || "");
+  for (const [key, value] of params) out[key] = value;
+  return out;
+}
+
+function applyReplyToLead({ db, lead, channel, text, providerId, fromNumber }) {
+  const classification = classifyReply(text);
+  const now = new Date().toISOString();
+  if (lead) {
+    lead.repliedAt = now;
+    lead.lastTouch = now;
+    lead.replySentiment = classification.intent;
+    lead.replyChannel = channel;
+    if (classification.intent === "opt_out") {
+      lead.optedOut = true;
+      lead.optedOutAt = now;
+      lead.stage = "Opted out";
+      lead.nextAction = "Suppressed - do not contact";
+    } else if (classification.intent === "interested") {
+      lead.stage = "Hot lead";
+      lead.nextAction = "Rep follow-up - lead replied YES";
+    } else if (classification.intent === "declined") {
+      lead.stage = "Declined";
+      lead.nextAction = "Pause sequence - lead declined";
+    } else {
+      lead.stage = lead.stage === "Opted out" ? lead.stage : "Replied";
+      lead.nextAction = "Review reply - human triage";
+    }
+  }
+
+  let pausedCount = 0;
+  if (lead && (classification.intent === "opt_out" || classification.intent === "interested" || classification.intent === "declined")) {
+    const pausedStatus = classification.intent === "opt_out" ? "paused_optout"
+      : classification.intent === "interested" ? "paused_replied_interested"
+      : "paused_replied_declined";
+    const pauseReason = classification.intent === "opt_out"
+      ? "Lead opted out via reply. Sequence suppressed."
+      : classification.intent === "interested"
+      ? "Lead replied positively. Pausing automated touches for human follow-up."
+      : "Lead declined. Pausing remaining touches.";
+    for (const activity of db.activities) {
+      if (activity.leadId !== lead.id) continue;
+      if (!["queued", "waiting_email", "paused_call_not_connected"].includes(activity.status)) continue;
+      activity.status = pausedStatus;
+      activity.detail = pauseReason;
+      activity.updatedAt = now;
+      pausedCount += 1;
+    }
+  }
+
+  db.activities.unshift({
+    id: id("act"),
+    campaignId: null,
+    leadId: lead ? lead.id : null,
+    channel,
+    title: `Inbound ${channel} reply${lead ? "" : " (no matching lead)"}`,
+    body: String(text || ""),
+    scheduledFor: "inbound",
+    status: "received",
+    provider: channel === "sms" ? (providerId && providerId.startsWith("SM") ? "twilio" : "telnyx") : "retell",
+    providerId: providerId || null,
+    detail: `Classified as ${classification.intent} (${classification.confidence}). ${classification.reason}.${pausedCount ? ` Paused ${pausedCount} queued activities.` : ""}${fromNumber ? ` From: ${fromNumber}.` : ""}`,
+    createdAt: now
+  });
+
+  return { classification, pausedCount };
+}
+
 function verifyRetellSignature(req, rawBuf) {
   const secret = String(process.env.RETELL_WEBHOOK_SECRET || "").trim();
   if (!secret) return true; // verification disabled when no secret configured
@@ -521,6 +629,14 @@ function isDue(iso) {
 }
 
 async function executeActivity(activity, db, campaign, lead, selectedAgentId) {
+  if (lead && lead.optedOut) {
+    return {
+      status: "paused_optout",
+      provider: "crm",
+      id: null,
+      detail: "Lead opted out. All future touches are suppressed."
+    };
+  }
   const step = {
     channel: activity.channel,
     title: activity.title,
@@ -1046,23 +1162,60 @@ async function handleApi(req, res, url) {
       lead.nextAction = "Run queued follow-ups";
       lead.lastTouch = new Date().toISOString();
     }
-    db.activities.unshift({
-      id: id("act"),
-      campaignId: event.campaignId || (callActivity && callActivity.campaignId) || null,
-      leadId: event.leadId || (lead && lead.id) || null,
-      channel: "call",
-      title: event.event || "Retell webhook",
-      body: transcript || "Call event received.",
-      scheduledFor: "webhook",
-      status: "received",
-      provider: "retell",
-      providerId: callId || null,
-      detail: capturedEmail ? `Webhook stored. Captured email ${capturedEmail}.` : "Webhook stored in CRM timeline.",
-      createdAt: new Date().toISOString()
-    });
+    let intentNote = "";
+    if (lead && transcript) {
+      const result = applyReplyToLead({ db, lead, channel: "call", text: transcript, providerId: callId, fromNumber: "" });
+      intentNote = ` Intent: ${result.classification.intent}.`;
+      if (result.pausedCount) intentNote += ` Paused ${result.pausedCount} queued.`;
+    } else {
+      db.activities.unshift({
+        id: id("act"),
+        campaignId: event.campaignId || (callActivity && callActivity.campaignId) || null,
+        leadId: event.leadId || (lead && lead.id) || null,
+        channel: "call",
+        title: event.event || "Retell webhook",
+        body: transcript || "Call event received.",
+        scheduledFor: "webhook",
+        status: "received",
+        provider: "retell",
+        providerId: callId || null,
+        detail: capturedEmail ? `Webhook stored. Captured email ${capturedEmail}.` : "Webhook stored in CRM timeline.",
+        createdAt: new Date().toISOString()
+      });
+    }
+    if (capturedEmail && !intentNote.includes("Intent")) intentNote = ` Captured email ${capturedEmail}.`;
     await processQueuedActivities(db);
     await writeDbAndSync(db);
-    return json(res, 200, { ok: true });
+    return json(res, 200, { ok: true, note: intentNote.trim() });
+  }
+  if (req.method === "POST" && url.pathname === "/api/sms-webhook/twilio") {
+    const raw = await rawBody(req, MAX_JSON_BYTES);
+    const params = parseFormBody(raw);
+    const fullUrl = `https://${req.headers["x-forwarded-host"] || req.headers.host}${url.pathname}${url.search}`;
+    if (!verifyTwilioSignature(req, fullUrl, params)) return json(res, 401, { error: "Invalid Twilio signature." });
+    const db = await readDb();
+    const fromNumber = params.From || "";
+    const messageBody = params.Body || "";
+    const messageSid = params.MessageSid || params.SmsSid || "";
+    const leadIndex = findLeadByPhone(db.leads, fromNumber);
+    const lead = leadIndex >= 0 ? db.leads[leadIndex] : null;
+    const result = applyReplyToLead({ db, lead, channel: "sms", text: messageBody, providerId: messageSid, fromNumber });
+    await writeDbAndSync(db);
+    return json(res, 200, { ok: true, intent: result.classification.intent, pausedCount: result.pausedCount });
+  }
+  if (req.method === "POST" && url.pathname === "/api/sms-webhook/telnyx") {
+    if (!verifyTelnyxSecret(url)) return json(res, 401, { error: "Invalid Telnyx secret." });
+    const event = await body(req);
+    const payload = (event && event.data && event.data.payload) || {};
+    const fromNumber = (payload.from && payload.from.phone_number) || "";
+    const messageBody = payload.text || "";
+    const messageSid = payload.id || "";
+    const db = await readDb();
+    const leadIndex = findLeadByPhone(db.leads, fromNumber);
+    const lead = leadIndex >= 0 ? db.leads[leadIndex] : null;
+    const result = applyReplyToLead({ db, lead, channel: "sms", text: messageBody, providerId: messageSid, fromNumber });
+    await writeDbAndSync(db);
+    return json(res, 200, { ok: true, intent: result.classification.intent, pausedCount: result.pausedCount });
   }
   return json(res, 404, { error: "Not found" });
 }
@@ -1141,6 +1294,9 @@ module.exports.extractEmail = extractEmail;
 module.exports.normalizeLead = normalizeLead;
 module.exports.dueDateForStep = dueDateForStep;
 module.exports.findLeadIndex = findLeadIndex;
+module.exports.findLeadByPhone = findLeadByPhone;
+module.exports.normalizePhone = normalizePhone;
+module.exports.applyReplyToLead = applyReplyToLead;
 
 // Local dev / long-running mode: run the HTTP server + background worker.
 if (require.main === module) {
