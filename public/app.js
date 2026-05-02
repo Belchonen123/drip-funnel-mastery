@@ -218,8 +218,8 @@ function campaignEmailFallback(step, index) {
     },
     {
       test: /close|loop|day 4/,
-      subject: `Should I close the loop?`,
-      body: `Hi {{lead.name}},\n\nI do not want to keep chasing if this is not useful. I am checking once more because ${offer} may still be worth reviewing for {{lead.company}}.\n\nShould I send the short breakdown, or close this out for now?\n\n${unsubscribe}`
+      subject: `Should I close this out?`,
+      body: `Hi {{lead.name}},\n\nI am checking once more because ${direction}.\n\nIf ${offer} could still help {{lead.company}}, reply with the best next step and I will send the useful details. If not, no problem - I will close the loop here.\n\n${unsubscribe}`
     },
     {
       test: /value|day 8/,
@@ -228,8 +228,8 @@ function campaignEmailFallback(step, index) {
     },
     {
       test: /reactivation|day 15/,
-      subject: `Still worth a conversation?`,
-      body: `Hi {{lead.name}},\n\nCircling back after giving this some breathing room. If ${offer} is still relevant for {{lead.company}}, I can help you review the next step without a long back-and-forth.\n\nIs this still on your radar?\n\n${unsubscribe}`
+      subject: `Still worth revisiting ${offer}?`,
+      body: `Hi {{lead.name}},\n\nCircling back after giving this some breathing room. I originally reached out because ${direction}.\n\nIf ${offer} is still relevant for {{lead.company}}, reply with where things stand and I will send the most useful next detail. If priorities changed, I can close this out.\n\n${unsubscribe}`
     },
     {
       test: /final|last|day 22/,

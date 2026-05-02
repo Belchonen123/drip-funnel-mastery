@@ -346,10 +346,10 @@ async function buildCampaign(description, audience, offer) {
 
 function emailSubjectFor(title, coreOffer) {
   const label = String(title || "").toLowerCase();
-  if (label.includes("close")) return "Should I close the loop?";
+  if (label.includes("close")) return `Should I close out ${coreOffer}?`;
   if (label.includes("value")) return `A useful angle on ${coreOffer}`;
   if (label.includes("follow")) return `How this connects to ${coreOffer}`;
-  if (label.includes("reactivation")) return "Still worth a conversation?";
+  if (label.includes("reactivation")) return `Still worth revisiting ${coreOffer}?`;
   if (label.includes("final")) return `Last note on ${coreOffer}`;
   return `The short version on ${coreOffer}`;
 }
@@ -358,13 +358,13 @@ function emailBodyFor(title, { coreOffer, targetAudience, goal, prompt }) {
   const label = String(title || "").toLowerCase();
   const unsubscribe = "Unsubscribe: reply STOP and I will close the loop.";
   if (label.includes("close")) {
-    return `Hi {{lead.name}},\n\nI do not want to keep chasing if this is not useful. I am checking once more because ${coreOffer} may still be worth reviewing for {{lead.company}}.\n\nShould I send the short breakdown, or close this out for now?\n\n${unsubscribe}`;
+    return `Hi {{lead.name}},\n\nI am checking once more because ${prompt}.\n\nIf ${coreOffer} could still help {{lead.company}} ${goal}, reply with the best next step and I will send the useful details. If not, no problem - I will close the loop here.\n\n${unsubscribe}`;
   }
   if (label.includes("value")) {
-    return `Hi {{lead.name}},\n\nOne useful way to look at this: ${coreOffer} gives ${targetAudience} a cleaner path to decide whether ${goal} is worth a live conversation.\n\nIf you want, reply with one question and I will answer directly.\n\n${unsubscribe}`;
+    return `Hi {{lead.name}},\n\nOne useful way to look at this: ${prompt}.\n\nThat is why I am pointing ${targetAudience} toward ${coreOffer} instead of sending a generic follow-up. If this matters for {{lead.company}}, reply with one question and I will answer directly.\n\n${unsubscribe}`;
   }
   if (label.includes("reactivation")) {
-    return `Hi {{lead.name}},\n\nCircling back after giving this some breathing room. If ${coreOffer} is still relevant for {{lead.company}}, I can help you review the next step without a long back-and-forth.\n\nIs this still on your radar?\n\n${unsubscribe}`;
+    return `Hi {{lead.name}},\n\nCircling back after giving this some breathing room. I originally reached out because ${prompt}.\n\nIf ${coreOffer} is still relevant for {{lead.company}}, reply with where things stand and I will send the most useful next detail. If priorities changed, I can close this out.\n\n${unsubscribe}`;
   }
   if (label.includes("final")) {
     return `Hi {{lead.name}},\n\nLast note from me on this. I reached out because ${prompt}, but I only want to continue if it is actually useful for {{lead.company}}.\n\nReply if you want the next step; otherwise I will close the loop here.\n\n${unsubscribe}`;
