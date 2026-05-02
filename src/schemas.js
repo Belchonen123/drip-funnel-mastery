@@ -57,6 +57,7 @@ const campaignCreateSchema = z.object({
 });
 
 const callStartSchema = z.object({
+  leadId: optionalString,
   name: optionalString,
   company: optionalString,
   phone: trimmedString.refine((s) => s.length > 0, "phone is required"),

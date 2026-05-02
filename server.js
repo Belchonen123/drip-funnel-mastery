@@ -540,10 +540,13 @@ async function getConvexCounts() {
   return { enabled: true, ...counts };
 }
 
-async function syncLeadSliceToConvex(db, lead) {
+async function syncLeadSliceToConvex(db, lead, campaigns = []) {
   const convex = await getConvex();
   if (!convex || !lead) return { enabled: false, activities: 0 };
   await convex.client.mutation(convex.api.crm.upsertTenant, convexTenant());
+  for (const campaign of campaigns || []) {
+    if (campaign) await convex.client.mutation(convex.api.crm.upsertCampaign, convexCampaign(campaign));
+  }
   await convex.client.mutation(convex.api.crm.upsertLead, convexLead(lead));
   let activities = 0;
   for (const activity of db.activities || []) {
@@ -554,13 +557,13 @@ async function syncLeadSliceToConvex(db, lead) {
   return { enabled: true, leads: 1, activities };
 }
 
-async function writeDbAndSyncLeadSlice(db, lead) {
+async function writeDbAndSyncLeadSlice(db, lead, campaigns = []) {
   if (process.env.CONVEX_URL && process.env.VERCEL) {
-    await syncLeadSliceToConvex(db, lead);
+    await syncLeadSliceToConvex(db, lead, campaigns);
     return;
   }
   await writeDb(db);
-  syncLeadSliceToConvex(db, lead).catch((error) => {
+  syncLeadSliceToConvex(db, lead, campaigns).catch((error) => {
     console.error("Background Convex lead sync failed", error);
   });
 }
@@ -1477,7 +1480,10 @@ async function orchestrateCampaign(payload) {
 
 async function startSingleCall(payload) {
   const db = await readDb();
+  const existingIndexById = payload.leadId ? db.leads.findIndex((item) => item.id === payload.leadId) : -1;
+  const existingById = existingIndexById >= 0 ? db.leads[existingIndexById] : null;
   const lead = normalizeLead({
+    ...(existingById || {}),
     name: payload.name || "Phone lead",
     company: payload.company || "Direct call",
     phone: payload.phone,
@@ -1508,7 +1514,10 @@ async function startSingleCall(payload) {
   };
 
   const result = await startAiCall({ campaign, lead, step }, payload.retellAgentId);
-  const existingIndex = db.leads.findIndex((item) => item.phone && item.phone === lead.phone);
+  const normalizedPhone = normalizePhone(lead.phone);
+  const existingIndex = existingIndexById >= 0
+    ? existingIndexById
+    : db.leads.findIndex((item) => item.phone && normalizePhone(item.phone) === normalizedPhone);
   const mergedLead = existingIndex >= 0 ? { ...db.leads[existingIndex], ...lead, id: db.leads[existingIndex].id } : lead;
   mergedLead.stage = result.status === "started" ? "Called" : "Call blocked";
   mergedLead.lastTouch = new Date().toISOString();
@@ -1529,11 +1538,12 @@ async function startSingleCall(payload) {
     createdAt: new Date().toISOString()
   };
 
+  const campaignRecord = { ...campaign, createdAt: new Date().toISOString(), status: result.status };
   if (existingIndex >= 0) db.leads[existingIndex] = mergedLead;
   else db.leads.push(mergedLead);
-  db.campaigns.unshift({ ...campaign, createdAt: new Date().toISOString(), status: result.status });
+  db.campaigns.unshift(campaignRecord);
   db.activities.unshift(activity);
-  await writeDbAndSync(db);
+  await writeDbAndSyncLeadSlice(db, mergedLead, [campaignRecord]);
 
   return { campaign, lead: mergedLead, activity, status: providerStatus() };
 }

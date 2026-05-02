@@ -9,7 +9,8 @@ describe("validate / schemas.callStart", () => {
   });
 
   it("trims and accepts a valid payload", () => {
-    const out = validate(schemas.callStart, { phone: "  +15551234567 ", name: "Ada" });
+    const out = validate(schemas.callStart, { leadId: "lead_123", phone: "  +15551234567 ", name: "Ada" });
+    expect(out.leadId).toBe("lead_123");
     expect(out.phone).toBe("+15551234567");
     expect(out.name).toBe("Ada");
   });

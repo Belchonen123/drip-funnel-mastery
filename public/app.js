@@ -3008,12 +3008,28 @@ $("#loadMoreActivity").addEventListener("click", async () => {
 });
 $("#closeEditor").addEventListener("click", closeActivityEditor);
 $("#closeLeadEditor").addEventListener("click", closeLeadEditor);
-$("#manualOptOut").addEventListener("click", async () => {
+function currentLeadEditorPayload() {
+  return {
+    id: $("#leadEditorId").value,
+    name: $("#leadEditorName").value.trim(),
+    company: $("#leadEditorCompany").value.trim(),
+    email: $("#leadEditorEmail").value.trim(),
+    phone: $("#leadEditorPhone").value.trim(),
+    stage: $("#leadEditorStage").value,
+    score: $("#leadEditorScore").value,
+    source: $("#leadEditorSource").value.trim(),
+    owner: $("#leadEditorOwner").value.trim(),
+    tags: $("#leadEditorTags").value,
+    nextAction: $("#leadEditorNextAction").value.trim(),
+    notes: $("#leadEditorNotes").value.trim()
+  };
+}
+
+async function handleManualOptOut(button) {
   const leadId = $("#leadEditorId").value;
   if (!leadId) return;
   const confirmed = await confirmAction("Mark this lead as opted out and suppress queued SMS, email, and AI-call touches? This uses the same suppression path as an SMS STOP reply, but does not send a confirmation text.", { title: "Opt out lead?", confirmLabel: "Opt out", danger: true });
   if (!confirmed) return;
-  const button = $("#manualOptOut");
   const original = button.textContent;
   button.disabled = true;
   button.textContent = "Opting out...";
@@ -3028,10 +3044,10 @@ $("#manualOptOut").addEventListener("click", async () => {
     button.disabled = false;
     button.textContent = original;
   }
-});
+}
 $("#scoreLeadAi").addEventListener("click", (event) => scoreLeadWithAi($("#leadEditorId").value, event.currentTarget));
-$("#callLeadNow").addEventListener("click", async (event) => {
-  const lead = state.currentLeadDetail || {};
+async function handleCallLeadNow(button) {
+  const lead = { ...(state.currentLeadDetail || {}), ...currentLeadEditorPayload() };
   if (!lead.id) return;
   if (!lead.phone) {
     notify("This lead needs a phone number before starting an AI call.", { type: "error" });
@@ -3039,14 +3055,15 @@ $("#callLeadNow").addEventListener("click", async (event) => {
   }
   const confirmed = await confirmAction(`Start a live AI call to ${lead.name || lead.phone} now?`, { title: "Call lead now?", confirmLabel: "Start call", danger: true });
   if (!confirmed) return;
-  const button = event.currentTarget;
   const original = button.textContent;
   button.disabled = true;
-  button.textContent = "Calling";
+  button.textContent = "Starting call...";
   try {
-    await api("/api/calls/start", {
+    const result = await api("/api/calls/start", {
       method: "POST",
+      timeoutMs: 90000,
       body: JSON.stringify({
+        leadId: lead.id,
         name: lead.name,
         company: lead.company,
         phone: lead.phone,
@@ -3056,15 +3073,28 @@ $("#callLeadNow").addEventListener("click", async (event) => {
         retellAgentId: $("#retellAgent")?.value || ""
       })
     });
+    if (result.activity && result.activity.status !== "started") {
+      notify(result.activity.detail || "The call provider did not start the call. Check Retell setup and the lead phone number.", { title: "Call did not start", type: "error" });
+      return;
+    }
     await refreshCrm({ skipAuthPrompt: true });
     await openLeadEditor(lead.id);
     toast("AI call started for this lead.", "success");
   } catch (error) {
-    notify(error.message, { type: "error" });
+    notify(error.message, { title: "Call did not start", type: "error" });
   } finally {
     button.disabled = false;
     button.textContent = original;
   }
+}
+document.addEventListener("click", async (event) => {
+  const button = event.target.closest("#manualOptOut, #callLeadNow");
+  if (!button) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (button.disabled) return;
+  if (button.id === "manualOptOut") await handleManualOptOut(button);
+  if (button.id === "callLeadNow") await handleCallLeadNow(button);
 });
 $("#rewriteActivityTop").addEventListener("click", () => rewriteCurrentActivity($("#rewriteActivityTop")));
 $("#addActivityVariant").addEventListener("click", () => {
