@@ -49,21 +49,38 @@ function statsForCampaign(db, campaignId) {
 
 function perTouchStats({ campaign, acts }) {
   const steps = Array.isArray(campaign.steps) ? campaign.steps : [];
+  // Build a quick "outbound activity id -> step index" lookup so we can
+  // count attributed replies precisely (PR #26).
+  const outboundIdToStep = {};
+  const outbounds = acts.filter((a) => (
+    ["sent", "started", "ended", "registered"].includes(a.status) && a.id
+  ));
+  for (const out of outbounds) {
+    const idx = steps.findIndex((s) => s.channel === out.channel && String(s.when || "") === String(out.scheduledFor || ""));
+    if (idx >= 0) outboundIdToStep[out.id] = idx;
+  }
+  // Count replies attributed to each step via activity.replyToActivityId.
+  const repliedByStep = new Array(steps.length).fill(0);
+  for (const a of acts) {
+    if (a.status !== "received") continue;
+    if (!a.replyToActivityId) continue;
+    const idx = outboundIdToStep[a.replyToActivityId];
+    if (idx !== undefined) repliedByStep[idx] += 1;
+  }
   return steps.map((step, i) => {
-    // Heuristic: match activities to step by channel + scheduledFor (the engine
-    // copies step.when -> activity.scheduledFor at queue time). Inbound replies
-    // (status=received) don't bind to a specific outbound step here, so reply
-    // attribution is at the campaign level.
     const sent = acts.filter((a) =>
       a.channel === step.channel &&
       ["sent", "started", "ended", "registered"].includes(a.status) &&
       String(a.scheduledFor || "") === String(step.when || "")
     ).length;
+    const replied = repliedByStep[i] || 0;
     return {
       stepIndex: i,
       channel: step.channel,
       title: step.title || `${step.channel} touch`,
-      sent
+      sent,
+      replied,
+      conversionRate: sent ? replied / sent : 0
     };
   });
 }
