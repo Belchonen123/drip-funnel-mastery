@@ -49,6 +49,55 @@ describe("aiResponder.countAiTurns", () => {
   });
 });
 
+describe("buildReplySubject", () => {
+  it("uses inbound subject with Re: prefix", () => {
+    expect(ai.buildReplySubject({ inboundSubject: "Quick question" })).toBe("Re: Quick question");
+  });
+
+  it("strips existing Re:/Fwd: prefix", () => {
+    expect(ai.buildReplySubject({ inboundSubject: "Re: Quick question" })).toBe("Re: Quick question");
+    expect(ai.buildReplySubject({ inboundSubject: "Fwd: Old thread" })).toBe("Re: Old thread");
+    expect(ai.buildReplySubject({ inboundSubject: "RE: SHOUTING" })).toBe("Re: SHOUTING");
+  });
+
+  it("falls back to last outbound subject when inbound has none", () => {
+    expect(ai.buildReplySubject({ lastSubject: "Demo invitation" })).toBe("Re: Demo invitation");
+  });
+
+  it("falls back to campaign name then a generic", () => {
+    expect(ai.buildReplySubject({ campaignName: "Q2 Reactivation" })).toBe("Re: Q2 Reactivation");
+    expect(ai.buildReplySubject({})).toBe("Re: Following up");
+  });
+
+  it("caps the subject length", () => {
+    const long = "x".repeat(500);
+    expect(ai.buildReplySubject({ inboundSubject: long }).length).toBeLessThanOrEqual(200);
+  });
+});
+
+describe("lastOutboundEmailSubject", () => {
+  it("returns the most recent email subject for the lead", () => {
+    const db = { activities: [
+      { leadId: "L", channel: "email", subject: "Newest", status: "sent" },
+      { leadId: "L", channel: "email", subject: "Older", status: "sent" },
+      { leadId: "OTHER", channel: "email", subject: "Wrong lead", status: "sent" }
+    ] };
+    expect(ai.lastOutboundEmailSubject(db, "L")).toBe("Newest");
+  });
+
+  it("ignores received and failed activities", () => {
+    const db = { activities: [
+      { leadId: "L", channel: "email", subject: "Inbound", status: "received" },
+      { leadId: "L", channel: "email", subject: "Failed", status: "failed_permanent" }
+    ] };
+    expect(ai.lastOutboundEmailSubject(db, "L")).toBe("");
+  });
+
+  it("returns empty when no email activities exist", () => {
+    expect(ai.lastOutboundEmailSubject({ activities: [] }, "L")).toBe("");
+  });
+});
+
 describe("aiResponder.status", () => {
   let prevFlag, prevKey;
   beforeEach(() => {
