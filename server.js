@@ -32,6 +32,10 @@ const PUBLIC_API_PATHS = new Set([
   "/api/sms-webhook/telnyx",
   "/api/email-webhook/sendgrid"
 ]);
+const PUBLIC_API_ROUTES = new Set([
+  "POST /api/campaigns/preview",
+  "POST /api/campaigns/step-generate"
+]);
 
 loadEnv();
 // On serverless platforms (ex: Vercel), the code filesystem can be read-only.
@@ -401,6 +405,7 @@ function checkApiAuth(req, url) {
   const token = String(process.env.API_AUTH_TOKEN || "").trim();
   if (!token) return true; // auth disabled when no token configured
   if (PUBLIC_API_PATHS.has(url.pathname)) return true;
+  if (PUBLIC_API_ROUTES.has(`${req.method} ${url.pathname}`)) return true;
   const header = String(req.headers["authorization"] || "");
   const match = header.match(/^Bearer\s+(.+)$/i);
   if (!match) return false;
