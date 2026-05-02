@@ -49,6 +49,41 @@ describe("aiResponder.countAiTurns", () => {
   });
 });
 
+describe("aiResponder.status", () => {
+  let prevFlag, prevKey;
+  beforeEach(() => {
+    prevFlag = process.env.AI_AUTORESPONDER;
+    prevKey = process.env.ANTHROPIC_API_KEY;
+  });
+  afterEach(() => {
+    if (prevFlag === undefined) delete process.env.AI_AUTORESPONDER; else process.env.AI_AUTORESPONDER = prevFlag;
+    if (prevKey === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = prevKey;
+  });
+
+  it("reports disabled when no flag", () => {
+    delete process.env.AI_AUTORESPONDER;
+    const s = ai.status();
+    expect(s.enabled).toBe(false);
+    expect(s.note).toMatch(/AI_AUTORESPONDER=1/);
+  });
+
+  it("flags exact-match requirement", () => {
+    process.env.AI_AUTORESPONDER = "true";
+    process.env.ANTHROPIC_API_KEY = "k";
+    const s = ai.status();
+    expect(s.enabled).toBe(false);
+    expect(s.note).toMatch(/must be exactly/);
+  });
+
+  it("reports active when both set", () => {
+    process.env.AI_AUTORESPONDER = "1";
+    process.env.ANTHROPIC_API_KEY = "k";
+    const s = ai.status();
+    expect(s.enabled).toBe(true);
+    expect(s.note).toMatch(/Active/);
+  });
+});
+
 describe("aiResponder.maybeRespond", () => {
   let prevFlag, prevKey;
   beforeEach(() => {

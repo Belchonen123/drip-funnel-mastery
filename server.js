@@ -585,6 +585,7 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
   // Multi-turn AI auto-responder: only on "unknown" intents, only if enabled.
   // Branching already handled the structured intents above.
   let aiAction = "skipped";
+  let aiReason = classification.intent === "unknown" ? "" : `intent=${classification.intent} routed to branching`;
   if (lead && classification.intent === "unknown" && (channel === "sms" || channel === "email")) {
     try {
       const campaign = findCampaignForLead(db, lead);
@@ -592,6 +593,7 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
         db, lead, campaign, channel, replyText: text, sendSms, sendEmail
       });
       aiAction = aiResult.action;
+      aiReason = aiResult.reason || "";
       if (aiResult.action === "send" && aiResult.message) {
         db.activities.unshift({
           id: id("act"),
@@ -613,7 +615,27 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
       }
     } catch (error) {
       console.error("ai responder failed", error.message);
+      aiAction = "error";
+      aiReason = error.message;
     }
+  }
+  // Always log the AI decision for observability - even skips/handoffs/silents.
+  // Without this, debugging "why didn't AI reply?" is invisible.
+  if (lead && (classification.intent === "unknown" || aiAction !== "skipped")) {
+    db.activities.unshift({
+      id: id("act"),
+      campaignId: null,
+      leadId: lead.id,
+      channel,
+      title: `AI responder: ${aiAction}`,
+      body: aiReason,
+      scheduledFor: "auto",
+      status: "log",
+      provider: "ai_responder_log",
+      providerId: null,
+      detail: `Inbound classified as '${classification.intent}'. AI action: ${aiAction}. ${aiReason}`,
+      createdAt: new Date().toISOString()
+    });
   }
 
   // Re-score the lead from updated activity log.
@@ -1554,6 +1576,34 @@ async function handleApi(req, res, url) {
     const at = url.searchParams.get("at") || new Date().toISOString();
     const adjusted = adjustForSchedule(at, { schedule: { timezone: tz, quietHoursStart: start, quietHoursEnd: end } });
     return json(res, 200, { input: at, adjusted, schedule: resolveSchedule({ schedule: { timezone: tz, quietHoursStart: start, quietHoursEnd: end } }) });
+  }
+  if (req.method === "GET" && url.pathname === "/api/ai-responder/status") {
+    return json(res, 200, aiResponder.status());
+  }
+  if (req.method === "POST" && url.pathname === "/api/ai-responder/test") {
+    // Synthesize an inbound reply for a given lead and run the full
+    // applyReplyToLead pipeline (classifier + branching + AI responder).
+    // Use this to debug "why didn't AI reply" without needing a real SMS.
+    const payload = await body(req);
+    const leadId = String(payload.leadId || "").trim();
+    const channel = (payload.channel === "email" ? "email" : "sms");
+    const text = String(payload.text || "");
+    if (!leadId || !text) return json(res, 400, { error: "leadId and text are required" });
+    const db = await readDb();
+    const lead = db.leads.find((l) => l.id === leadId);
+    if (!lead) return json(res, 404, { error: "Lead not found" });
+    const result = await applyReplyToLead({
+      db, lead, channel, text, providerId: `test_${Date.now()}`, fromNumber: lead.phone || lead.email
+    });
+    await writeDbAndSync(db);
+    return json(res, 200, {
+      ok: true,
+      classification: result.classification,
+      pausedCount: result.pausedCount,
+      branchEnqueued: result.branchEnqueued,
+      aiAction: result.aiAction,
+      responderStatus: aiResponder.status()
+    });
   }
   if (req.method === "POST" && url.pathname === "/api/leads/rescore") {
     const db = await readDb();
