@@ -54,7 +54,8 @@ module.exports = [
         navigator: "readonly",
         sessionStorage: "readonly",
         Blob: "readonly",
-        URL: "readonly"
+        URL: "readonly",
+        EventSource: "readonly"
       }
     },
     rules: {
