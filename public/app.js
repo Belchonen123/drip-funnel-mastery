@@ -331,6 +331,49 @@ function collectLeads() {
   })).filter((lead) => lead.name || lead.company || lead.email || lead.phone);
 }
 
+function normalizePhone(value) {
+  return String(value || "").replace(/\D/g, "");
+}
+
+function normalizeEmail(value) {
+  return String(value || "").trim().toLowerCase();
+}
+
+function isSuppressedLead(lead) {
+  return Boolean(lead?.optedOut) || /opted out|suppressed|do not contact/i.test(String(lead?.stage || lead?.nextAction || ""));
+}
+
+function findSuppressedLeadMatches(leads) {
+  const crmLeads = Array.isArray(state.crmDb?.leads) ? state.crmDb.leads : [];
+  const suppressed = crmLeads.filter(isSuppressedLead);
+  return leads.map((lead) => {
+    const phone = normalizePhone(lead.phone);
+    const email = normalizeEmail(lead.email);
+    const match = suppressed.find((item) => {
+      const samePhone = phone && normalizePhone(item.phone) === phone;
+      const sameEmail = email && normalizeEmail(item.email) === email;
+      return samePhone || sameEmail;
+    });
+    return match ? { input: lead, match } : null;
+  }).filter(Boolean);
+}
+
+function suppressedLeadMessage(matches) {
+  const names = matches.slice(0, 5).map(({ input, match }) => {
+    const label = input.name || match.name || input.phone || input.email || "Unnamed lead";
+    return `${label} is on the suppression / opt-out list`;
+  });
+  const extra = matches.length > names.length ? `\n\n${matches.length - names.length} more suppressed lead(s) were also blocked.` : "";
+  return `${names.join("\n")}${extra}\n\nNo call, SMS, or email will be sent to opted-out leads. Use a different lead or remove the suppression intentionally from the CRM first.`;
+}
+
+function blockSuppressedLaunch(leads) {
+  const matches = findSuppressedLeadMatches(leads);
+  if (!matches.length) return false;
+  notify(suppressedLeadMessage(matches), { type: "error", title: "Lead is opted out" });
+  return true;
+}
+
 function parseCsv(text) {
   const rows = [];
   let row = [];
@@ -3252,10 +3295,12 @@ $("#loadFromCrm").addEventListener("click", async () => {
   try {
     const db = await api("/api/crm/raw");
     const leads = Array.isArray(db.leads) ? db.leads : [];
-    // Keep this focused on active leads; user can still edit after import.
-    const active = leads.filter((l) => !["Won", "Lost"].includes(String(l.stage || ""))).slice(0, 500);
+    // Keep this focused on sendable leads; suppressed/DNC records stay in the CRM.
+    const active = leads.filter((l) => !["Won", "Lost"].includes(String(l.stage || "")) && !isSuppressedLead(l)).slice(0, 500);
     importLeads(active.map((l) => ({ name: l.name, company: l.company, email: l.email, phone: l.phone })));
     setLeadMode("bulk");
+    const skipped = leads.filter(isSuppressedLead).length;
+    toast(skipped ? `Loaded ${active.length} sendable CRM leads. Skipped ${skipped} opted-out/suppressed lead(s).` : `Loaded ${active.length} CRM leads.`, skipped ? "info" : "success");
   } catch (error) {
     notify(error.message, { type: "error" });
   }
@@ -3269,6 +3314,7 @@ $("#testSingle").addEventListener("click", async () => {
     notify("Add a phone number for the test lead first.", { type: "error" });
     return;
   }
+  if (blockSuppressedLaunch([lead])) return;
   const confirmed = await confirmAction("Run the immediate call + SMS + email wave for this one lead now? (This is a live send.)", { title: "Send live test wave?", confirmLabel: "Send now", danger: true });
   if (!confirmed) return;
   const brief = currentBrief();
@@ -3406,6 +3452,7 @@ async function launchLiveDrip(submitter) {
     notify("Add at least one phone number so the first AI call can run.", { type: "error" });
     return;
   }
+  if (blockSuppressedLaunch(leads)) return;
   if (state.lastPlanSignature !== briefSignature()) {
     const generated = await generatePromptPlan($("#previewCampaign"));
     if (!generated) return;
