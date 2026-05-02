@@ -82,11 +82,15 @@ function blocked(channel, provider, missing) {
   };
 }
 
+const calendar = require("./integrations/calendar");
+
 function render(template, context) {
+  const bookingUrl = calendar.bookingUrlFor(context.campaign);
   return String(template || "")
     .replaceAll("{{lead.name}}", context.lead.name)
     .replaceAll("{{lead.company}}", context.lead.company)
-    .replaceAll("{{campaign.name}}", context.campaign.name);
+    .replaceAll("{{campaign.name}}", context.campaign.name)
+    .replaceAll("{{booking.url}}", bookingUrl);
 }
 
 function extractSubject(message, fallback) {
@@ -227,7 +231,8 @@ async function startAiCall(context, selectedAgentId) {
       lead_company: context.lead.company,
       campaign_name: context.campaign.name,
       campaign_goal: context.campaign.goal,
-      call_script: script
+      call_script: script,
+      booking_url: calendar.bookingUrlFor(context.campaign) || ""
     }
   };
   if (agentId) payload.override_agent_id = agentId;

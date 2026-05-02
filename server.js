@@ -20,6 +20,8 @@ const enrichment = require("./src/enrichment");
 const aiScoring = require("./src/aiScoring");
 const { recommend } = require("./src/recommendations");
 const { cleanInboundEmail } = require("./src/emailParse");
+const slack = require("./src/integrations/slack");
+const hubspot = require("./src/integrations/hubspot");
 
 const PORT = Number(process.env.PORT || 4177);
 const ROOT = __dirname;
@@ -648,6 +650,27 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
     }).catch(() => {});
   }
 
+  // 3rd-party integrations (all env-gated, all best-effort, all swallowed).
+  if (lead) {
+    const campaign = findCampaignForLead(db, lead);
+    // Slack: only ping for the meaningful intents.
+    if (slack.isEnabled() && (classification.intent === "interested" || classification.intent === "opt_out" || classification.intent === "declined")) {
+      slack.notifyReply({
+        intent: classification.intent,
+        channel,
+        lead,
+        campaign,
+        message: text
+      }).catch(() => {});
+    }
+    // HubSpot: upsert the contact + log a note for the reply event.
+    if (hubspot.isEnabled() && lead.email) {
+      hubspot.upsertContact(lead).catch(() => {});
+      const summary = `[${classification.intent}] inbound ${channel}${campaign ? ` on campaign "${campaign.name}"` : ""}: ${String(text || "").slice(0, 400)}`;
+      hubspot.logEngagement(lead, summary).catch(() => {});
+    }
+  }
+
   return { classification, pausedCount, branchEnqueued, aiAction };
 }
 
@@ -1075,6 +1098,11 @@ async function orchestrateCampaign(payload) {
   db.activities.unshift(...activities);
   await writeDbAndSync(db);
   sse.broadcast("campaign.launched", { campaignId: campaignRecord.id, leads: leads.length, activities: activities.length });
+
+  // Push contacts to HubSpot in the background. Best-effort; never blocks.
+  if (hubspot.isEnabled()) {
+    Promise.all(leads.filter((l) => l.email).map((l) => hubspot.upsertContact(l).catch(() => {}))).catch(() => {});
+  }
 
   return {
     campaign: campaignRecord,
