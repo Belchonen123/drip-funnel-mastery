@@ -408,7 +408,7 @@ async function aiGenerateStep(index, button, instructionOverride = "") {
   const step = state.planSteps[index];
   const instruction = instructionOverride
     ? String(instructionOverride)
-    : prompt("Give one sentence for what this node should say/do. For email, it will generate subject + HTML too.", step.title || "");
+    : await promptInput("Give one sentence for what this node should say/do. For email, it will generate subject + HTML too.", { title: "Describe this touch", defaultValue: step.title || "" });
   if (!instruction) return;
   const original = button.textContent;
   button.disabled = true;
@@ -434,7 +434,7 @@ async function aiGenerateStep(index, button, instructionOverride = "") {
     }
     renderTouchMap();
   } catch (error) {
-    alert(error.message);
+    notify(error.message, { type: "error" });
   } finally {
     button.disabled = false;
     button.textContent = original;
@@ -698,7 +698,7 @@ async function rewriteCurrentActivity(button) {
     $("#editorNote").textContent = activity.detail || "AI rewrite ready.";
     await refreshCrm();
   } catch (error) {
-    alert(error.message);
+    notify(error.message, { type: "error" });
   } finally {
     button.disabled = false;
     button.textContent = original;
@@ -779,10 +779,96 @@ function toast(message, type = "info") {
   toast._t = setTimeout(() => node.classList.add("hidden"), 3200);
 }
 
+// ----- Modal dialog primitives (replace native alert/confirm/prompt) -----
+// Async, accessible, keyboard-friendly. ESC cancels, Enter submits, focus is
+// trapped inside the modal until it closes.
+
+function ensureDialogRoot() {
+  let root = document.getElementById("dlgRoot");
+  if (!root) {
+    root = document.createElement("div");
+    root.id = "dlgRoot";
+    document.body.appendChild(root);
+  }
+  return root;
+}
+
+function dialog({ title = "", message = "", input = null, confirmLabel = "OK", cancelLabel = "Cancel", danger = false, hideCancel = false }) {
+  return new Promise((resolve) => {
+    const root = ensureDialogRoot();
+    const overlay = document.createElement("div");
+    overlay.className = "dlg-overlay";
+    const lastFocus = document.activeElement;
+    const inputId = input ? `dlg-input-${Math.random().toString(36).slice(2, 8)}` : "";
+    overlay.innerHTML = `
+      <div class="dlg-card" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
+        ${title ? `<h3 id="dlg-title" class="dlg-title">${escapeHtml(title)}</h3>` : ""}
+        ${message ? `<p class="dlg-message">${escapeHtml(message).replaceAll("\n", "<br>")}</p>` : ""}
+        ${input ? `<label class="dlg-label" for="${inputId}">${escapeHtml(input.label || "")}</label>
+          <input id="${inputId}" class="dlg-input" type="text" value="${escapeHtml(input.defaultValue || "")}" placeholder="${escapeHtml(input.placeholder || "")}" />` : ""}
+        <div class="dlg-actions">
+          ${hideCancel ? "" : `<button type="button" class="secondary" data-act="cancel">${escapeHtml(cancelLabel)}</button>`}
+          <button type="button" class="${danger ? "launch dlg-danger" : "launch"}" data-act="confirm">${escapeHtml(confirmLabel)}</button>
+        </div>
+      </div>
+    `;
+    root.appendChild(overlay);
+
+    const inputEl = inputId ? overlay.querySelector(`#${inputId}`) : null;
+    const confirmBtn = overlay.querySelector('[data-act="confirm"]');
+    const cancelBtn = overlay.querySelector('[data-act="cancel"]');
+    (inputEl || confirmBtn).focus();
+    if (inputEl) inputEl.select();
+
+    function close(value) {
+      document.removeEventListener("keydown", onKey);
+      overlay.remove();
+      try { lastFocus && lastFocus.focus && lastFocus.focus(); } catch { /* ignore */ }
+      resolve(value);
+    }
+    function onKey(e) {
+      if (e.key === "Escape") { e.preventDefault(); close(hideCancel ? true : false); }
+      if (e.key === "Enter" && (e.target === inputEl || e.target === confirmBtn)) {
+        e.preventDefault();
+        close(input ? inputEl.value : true);
+      }
+      if (e.key === "Tab") {
+        // Trap focus between cancel/input/confirm.
+        const focusable = [inputEl, cancelBtn, confirmBtn].filter(Boolean);
+        const i = focusable.indexOf(document.activeElement);
+        const next = e.shiftKey ? (i <= 0 ? focusable.length - 1 : i - 1) : ((i + 1) % focusable.length);
+        focusable[next].focus();
+        e.preventDefault();
+      }
+    }
+    document.addEventListener("keydown", onKey);
+
+    overlay.addEventListener("click", (e) => { if (e.target === overlay) close(hideCancel ? true : false); });
+    confirmBtn.addEventListener("click", () => close(input ? inputEl.value : true));
+    if (cancelBtn) cancelBtn.addEventListener("click", () => close(false));
+  });
+}
+
+function notify(message, { title = "Heads up", type = "info" } = {}) {
+  // Short non-error messages still go through the toast for polish; errors and
+  // important notices use the modal so they are not missed.
+  if (type === "error") return dialog({ title, message, hideCancel: true, confirmLabel: "OK" });
+  toast(message, type);
+  return Promise.resolve(true);
+}
+
+function confirmAction(message, { title = "Confirm", confirmLabel = "Confirm", danger = false } = {}) {
+  return dialog({ title, message, confirmLabel, danger });
+}
+
+function promptInput(message, { title = "Input needed", defaultValue = "", placeholder = "" } = {}) {
+  return dialog({ title, message, input: { defaultValue, placeholder, label: message }, confirmLabel: "Save" });
+}
+
 async function generatePromptPlan(button) {
   const brief = currentBrief();
   if (!brief.description.trim()) {
-    alert("Describe the campaign first so the AI can generate the call, SMS, and email flow.");
+    notify("Describe the campaign first so the AI can generate the call, SMS, and email flow.", { type: "error" });
     return null;
   }
   if (state.planGenerationPromise) {
@@ -813,7 +899,7 @@ async function generatePromptPlan(button) {
       }
       return result.campaign;
     } catch (error) {
-      alert(error.message);
+      notify(error.message, { type: "error" });
       toast("Plan failed to generate. Check provider setup and try again.", "error");
       return null;
     } finally {
@@ -888,7 +974,7 @@ $("#loadMoreActivity").addEventListener("click", async () => {
   try {
     await loadActivityPage(false);
   } catch (error) {
-    alert(error.message);
+    notify(error.message, { type: "error" });
   }
 });
 $("#closeEditor").addEventListener("click", closeActivityEditor);
@@ -914,7 +1000,7 @@ $("#loadFromCrm").addEventListener("click", async () => {
     importLeads(active.map((l) => ({ name: l.name, company: l.company, email: l.email, phone: l.phone })));
     setLeadMode("bulk");
   } catch (error) {
-    alert(error.message);
+    notify(error.message, { type: "error" });
   }
 });
 
@@ -923,10 +1009,10 @@ $("#testSingle").addEventListener("click", async () => {
   const leads = collectLeads();
   const lead = leads[0];
   if (!lead || !lead.phone) {
-    alert("Add a phone number for the test lead first.");
+    notify("Add a phone number for the test lead first.", { type: "error" });
     return;
   }
-  const confirmed = confirm("Run the immediate call + SMS + email wave for this one lead now? (This is a live send.)");
+  const confirmed = await confirmAction("Run the immediate call + SMS + email wave for this one lead now? (This is a live send.)", { title: "Send live test wave?", confirmLabel: "Send now", danger: true });
   if (!confirmed) return;
   const brief = currentBrief();
   const button = $("#testSingle");
@@ -945,7 +1031,7 @@ $("#testSingle").addEventListener("click", async () => {
     const sms = byChannel("sms");
     const email = byChannel("email");
     if (!call || !sms || !email) {
-      alert("Your plan must include call, sms, and email in the immediate wave (delayMinutes 0).");
+      notify("Your plan must include call, sms, and email in the immediate wave (delayMinutes 0).", { type: "error" });
       return;
     }
 
@@ -962,9 +1048,9 @@ $("#testSingle").addEventListener("click", async () => {
       })
     });
     await refreshCrm();
-    alert("Immediate wave started for the test lead. Check Activity feed for provider IDs/status.");
+    toast("Immediate wave started for the test lead. Check Activity feed for provider IDs/status.", "success");
   } catch (error) {
-    alert(error.message);
+    notify(error.message, { type: "error" });
   } finally {
     button.disabled = false;
     button.textContent = original;
@@ -998,12 +1084,12 @@ $("#csvImport").addEventListener("change", async (event) => {
     const text = await file.text();
     const leads = rowsToLeads(parseCsv(text));
     if (!leads.length) {
-      alert("No leads found. Use headers like name, company, email, phone.");
+      notify("No leads found. Use headers like name, company, email, phone.", { type: "error" });
       return;
     }
     importLeads(leads);
   } catch (error) {
-    alert(error.message);
+    notify(error.message, { type: "error" });
   } finally {
     event.target.value = "";
   }
@@ -1027,18 +1113,18 @@ $("#jumpToPlan").addEventListener("click", () => {
 async function launchLiveDrip(submitter) {
   const leads = collectLeads();
   if (!leads.length) {
-    alert("Add at least one lead before launching.");
+    notify("Add at least one lead before launching.", { type: "error" });
     return;
   }
   if (!leads.some((lead) => lead.phone)) {
-    alert("Add at least one phone number so the first AI call can run.");
+    notify("Add at least one phone number so the first AI call can run.", { type: "error" });
     return;
   }
   if (state.lastPlanSignature !== briefSignature()) {
     const generated = await generatePromptPlan($("#previewCampaign"));
     if (!generated) return;
   }
-  const confirmed = confirm("Launch this live drip now? This immediately starts the AI call, SMS, and email wave, then continues queued follow-ups.");
+  const confirmed = await confirmAction("Launch this live drip now? This immediately starts the AI call, SMS, and email wave, then continues queued follow-ups.", { title: "Launch live drip?", confirmLabel: "Launch now", danger: true });
   if (!confirmed) return;
 
   const button = submitter || $("#launchCampaign");
@@ -1063,7 +1149,7 @@ async function launchLiveDrip(submitter) {
     renderCampaign(result.campaign, result.activities);
     await refreshCrm();
   } catch (error) {
-    alert(error.message);
+    notify(error.message, { type: "error" });
   } finally {
     if (button) {
       button.disabled = false;
@@ -1093,7 +1179,7 @@ $("#addStep").addEventListener("click", () => {
 
 $("#aiGenerateAll").addEventListener("click", async () => {
   if (!state.planSteps.length) return;
-  const confirmed = confirm("AI fill will generate/rewrite content for every node in the Touch map. Continue?");
+  const confirmed = await confirmAction("AI fill will generate/rewrite content for every node in the Touch map. Continue?", { title: "AI fill all touches?", confirmLabel: "Continue" });
   if (!confirmed) return;
   const button = $("#aiGenerateAll");
   const original = button.textContent;
@@ -1155,7 +1241,7 @@ $("#settingsForm").addEventListener("submit", async (event) => {
       if (input) input.value = "";
     }
   } catch (error) {
-    alert(error.message);
+    notify(error.message, { type: "error" });
   } finally {
     button.disabled = false;
     button.textContent = original;
@@ -1190,7 +1276,7 @@ $("#activityEditor").addEventListener("submit", async (event) => {
     await refreshCrm();
     closeActivityEditor();
   } catch (error) {
-    alert(error.message);
+    notify(error.message, { type: "error" });
   } finally {
     button.disabled = false;
     button.innerHTML = original;
@@ -1225,7 +1311,7 @@ $("#leadEditor").addEventListener("submit", async (event) => {
     await refreshCrm();
     closeLeadEditor();
   } catch (error) {
-    alert(error.message);
+    notify(error.message, { type: "error" });
   } finally {
     button.disabled = false;
     button.innerHTML = original;
