@@ -590,7 +590,7 @@ function activityMarkup(activity) {
   `;
 }
 
-async function loadActivityPage(reset = false) {
+async function loadActivityPage(reset = false, options = {}) {
   const limit = 40;
   if (reset) {
     state.activityCursor = 0;
@@ -598,7 +598,9 @@ async function loadActivityPage(reset = false) {
     $("#activityFeed").innerHTML = "";
   }
   const cursor = reset ? 0 : (state.activityNextCursor || 0);
-  const result = await api(`/api/activities?limit=${limit}&cursor=${cursor}`);
+  const result = await api(`/api/activities?limit=${limit}&cursor=${cursor}`, {
+    skipAuthPrompt: Boolean(options.skipAuthPrompt)
+  });
   const items = Array.isArray(result.items) ? result.items : [];
   if (items.length) {
     const html = items.map(activityMarkup).join("");
@@ -818,11 +820,12 @@ function promptAdminToken() {
   });
 }
 
-async function refreshCrm() {
-  const db = await api("/api/crm");
+async function refreshCrm(options = {}) {
+  const skipAuthPrompt = Boolean(options.skipAuthPrompt);
+  const db = await api("/api/crm", { skipAuthPrompt });
   renderCrm(db);
-  loadTemplates();
-  loadActivityPage(true);
+  loadTemplates({ skipAuthPrompt });
+  loadActivityPage(true, { skipAuthPrompt });
 }
 
 function currentBrief() {
@@ -1005,13 +1008,13 @@ async function generatePromptPlan(button) {
   return state.planGenerationPromise;
 }
 
-async function loadSettings() {
-  const settings = await api("/api/settings");
+async function loadSettings(options = {}) {
+  const settings = await api("/api/settings", { skipAuthPrompt: Boolean(options.skipAuthPrompt) });
   applySettings(settings);
 }
 
-async function loadAgents() {
-  const result = await api("/api/retell-agents");
+async function loadAgents(options = {}) {
+  const result = await api("/api/retell-agents", { skipAuthPrompt: Boolean(options.skipAuthPrompt) });
   const select = $("#retellAgent");
   if (!result.agents || !result.agents.length) {
     select.innerHTML = `<option value="">No published Retell agents found</option>`;
@@ -1024,9 +1027,9 @@ async function loadAgents() {
   $("#agentWrap").classList.remove("hidden");
 }
 
-async function loadTemplates() {
+async function loadTemplates(options = {}) {
   try {
-    const db = await api("/api/crm/raw");
+    const db = await api("/api/crm/raw", { skipAuthPrompt: Boolean(options.skipAuthPrompt) });
     const campaigns = Array.isArray(db.campaigns) ? db.campaigns : [];
     state.templates = campaigns.slice(0, 50);
     const select = $("#campaignTemplate");
@@ -1052,7 +1055,12 @@ async function boot() {
   addLead();
   const health = await api("/api/health");
   renderStatus(health.status);
-  await Promise.allSettled([refreshCrm(), loadAgents(), loadSettings(), loadTemplates()]);
+  await Promise.allSettled([
+    refreshCrm({ skipAuthPrompt: true }),
+    loadAgents({ skipAuthPrompt: true }),
+    loadSettings({ skipAuthPrompt: true }),
+    loadTemplates({ skipAuthPrompt: true })
+  ]);
   setLeadMode("bulk");
 }
 
