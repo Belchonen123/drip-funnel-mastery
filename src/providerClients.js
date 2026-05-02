@@ -222,7 +222,14 @@ async function startAiCall(context, selectedAgentId) {
   if (!status.calls.ready) {
     return blocked("AI call", "retell", status.calls.missing);
   }
-  const agentId = selectedAgentId || process.env.RETELL_AGENT_ID || undefined;
+  // Agent resolution: explicit per-launch > env default > nothing (Retell
+  // falls back to the phone number's default outbound agent in the dashboard).
+  // Track the source so the activity detail can show which path won.
+  let agentId;
+  let agentSource;
+  if (has(selectedAgentId)) { agentId = String(selectedAgentId).trim(); agentSource = "campaign"; }
+  else if (has(process.env.RETELL_AGENT_ID)) { agentId = String(process.env.RETELL_AGENT_ID).trim(); agentSource = "env"; }
+  else { agentId = undefined; agentSource = "phone-number-default"; }
 
   // Optional: push the campaign's call script into the Retell LLM as the
   // agent's general_prompt, so the AI actually says what's in the touch map
@@ -277,11 +284,16 @@ async function startAiCall(context, selectedAgentId) {
   const promptNote = promptUpdate
     ? (promptUpdate.ok ? " Prompt synced." : ` Prompt sync skipped: ${promptUpdate.detail}.`)
     : "";
+  const agentNote = agentId
+    ? ` Agent: ${agentId} (source: ${agentSource}).`
+    : ` Agent: phone-number default (no override sent).`;
   return {
     status: result.ok ? "started" : "failed",
     provider: "retell",
     id: result.json.call_id || result.json.callId,
-    detail: result.ok ? `Retell AI phone call started.${promptNote}` : failureDetail(result.json)
+    agentId: agentId || null,
+    agentSource,
+    detail: result.ok ? `Retell AI phone call started.${agentNote}${promptNote}` : failureDetail(result.json)
   };
 }
 
