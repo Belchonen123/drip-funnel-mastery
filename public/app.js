@@ -37,6 +37,20 @@ const COMMAND_HEADER_COLLAPSED_KEY = "dripFunnelCommandHeaderCollapsed";
 let planBusyTimer = null;
 let planBusyStartedAt = 0;
 
+const PLAN_PROGRESS_STEPS = [
+  "Reading the campaign direction, audience, offer, and any URL/context you provided.",
+  "Choosing the outbound strategy: first touch, follow-up angles, and conversion goal.",
+  "Designing the channel cadence across AI call, SMS, email, CRM tasks, and wait times.",
+  "Drafting the AI call opener with objection handling, qualification questions, and CTA.",
+  "Writing SMS touches with short copy, reply prompts, STOP language, and timing labels.",
+  "Writing email subjects, preview-safe body copy, HTML where needed, and unsubscribe language.",
+  "Building interested and declined reply paths so replies can trigger the next automation.",
+  "Checking booking link placeholders, selected Retell agent, lead intake, and merge-safe CRM fields.",
+  "Scoring the touch map for missing body copy, weak CTAs, repeated messages, and channel balance.",
+  "Preparing the launch payload so the reviewed plan can queue cleanly without sending early.",
+  "Rendering the Touch map, recommendations, branch editor, and CRM-ready campaign summary."
+];
+
 function formatElapsed(ms) {
   const seconds = Math.max(0, Math.floor(Number(ms || 0) / 1000));
   const minutes = Math.floor(seconds / 60);
@@ -47,6 +61,7 @@ function updatePlanProgress(label = "Generating plan") {
   const timer = $("#planProgressTimer");
   const text = $("#planProgressText");
   const title = $("#planProgressTitle");
+  const stepsList = $("#planProgressSteps");
   const elapsed = Date.now() - planBusyStartedAt;
   const seconds = Math.floor(elapsed / 1000);
   if (timer) timer.textContent = formatElapsed(elapsed);
@@ -56,12 +71,20 @@ function updatePlanProgress(label = "Generating plan") {
   if (title) title.textContent = label;
   if (text) {
     const messages = [
-      "Mastery is reading the brief and shaping the campaign strategy.",
-      "Building the AI call script, SMS opener, and email follow-up sequence.",
-      "Checking the touch map for timing, channels, and CRM-ready next steps.",
-      "This multi-step drip funnel can take a little while. The app is still working."
+      "Mastery is turning your brief into a complete operator-ready sequence.",
+      "The generator is coordinating copy, timing, branches, CRM fields, and launch safety checks.",
+      "This is the heavy part: writing a multi-step funnel, then checking it for usable next actions.",
+      "Still working. The app is assembling the Touch map and polishing the launch-ready details."
     ];
     text.textContent = messages[Math.min(messages.length - 1, Math.floor(seconds / 8))];
+  }
+  if (stepsList) {
+    const activeIndex = Math.min(PLAN_PROGRESS_STEPS.length - 1, Math.floor(seconds / 4));
+    stepsList.innerHTML = PLAN_PROGRESS_STEPS.map((step, index) => {
+      const status = index < activeIndex ? "done" : index === activeIndex ? "active" : "queued";
+      const label = status === "done" ? "Done" : status === "active" ? "Now" : "Next";
+      return `<li class="${status}"><span>${label}</span>${escapeHtml(step)}</li>`;
+    }).join("");
   }
 }
 

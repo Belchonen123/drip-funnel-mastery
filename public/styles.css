@@ -718,7 +718,7 @@ button:active {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 12px;
-  align-items: center;
+  align-items: start;
   border: 1px solid rgba(79, 70, 229, 0.22);
   border-radius: var(--radius);
   background: #eef2ff;
@@ -730,6 +730,55 @@ button:active {
   margin: 4px 0 0;
   color: var(--muted);
   line-height: 1.45;
+}
+
+.plan-progress-steps {
+  display: grid;
+  gap: 7px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan-progress-steps li {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  color: #475569;
+  font-size: 0.9rem;
+  line-height: 1.35;
+}
+
+.plan-progress-steps li span {
+  border-radius: 999px;
+  padding: 2px 7px;
+  background: #fff;
+  color: #64748b;
+  font-size: 0.68rem;
+  font-weight: 900;
+  text-align: center;
+  text-transform: uppercase;
+  letter-spacing: 0;
+}
+
+.plan-progress-steps li.done {
+  color: #64748b;
+}
+
+.plan-progress-steps li.done span {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.plan-progress-steps li.active {
+  color: #111827;
+  font-weight: 800;
+}
+
+.plan-progress-steps li.active span {
+  background: #4f46e5;
+  color: #fff;
 }
 
 .plan-progress time {
