@@ -1780,6 +1780,36 @@ function renderDncList(list = state.dnc) {
   `).join("") : `<div class="empty-state compact-empty"><span>No suppressed leads.</span></div>`;
 }
 
+function renderAiTestLeadOptions(leads = state.crmDb.leads || []) {
+  const root = $("#aiTestLeadOptions");
+  if (!root) return;
+  root.innerHTML = leads.slice()
+    .sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")))
+    .map((lead) => {
+      const label = [lead.name || "Unnamed lead", lead.company, lead.email, lead.phone, lead.stage]
+        .filter(Boolean)
+        .join(" / ");
+      return `<option value="${escapeHtml(lead.id)}" label="${escapeHtml(label)}"></option>`;
+    }).join("");
+}
+
+function resolveAiTestLeadId(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  const leads = state.crmDb.leads || [];
+  const exact = leads.find((lead) => lead.id === raw);
+  if (exact) return exact.id;
+  const needle = raw.toLowerCase();
+  const match = leads.find((lead) => [
+    lead.name,
+    lead.company,
+    lead.email,
+    lead.phone,
+    lead.stage
+  ].some((field) => String(field || "").toLowerCase().includes(needle)));
+  return match ? match.id : raw;
+}
+
 function renderBulkToolbar() {
   const toolbar = $("#leadBulkToolbar");
   const count = $("#bulkSelectedCount");
@@ -1951,6 +1981,7 @@ function renderCrmDashboard(db) {
   state.crmDb = { ...db, leads, activities };
   renderLeadsTable(leads);
   renderKanban(leads);
+  renderAiTestLeadOptions(leads);
   renderRecentActivity(activities);
   renderCampaignControls();
   renderDncList();
@@ -3075,10 +3106,12 @@ $("#runAiResponderTest").addEventListener("click", async () => {
   const resultBox = $("#aiResponderTestResult");
   resultBox.textContent = "Running...";
   try {
+    const leadId = resolveAiTestLeadId($("#aiTestLeadId").value);
+    $("#aiTestLeadId").value = leadId;
     const result = await api("/api/ai-responder/test", {
       method: "POST",
       body: JSON.stringify({
-        leadId: $("#aiTestLeadId").value,
+        leadId,
         channel: $("#aiTestChannel").value,
         text: $("#aiTestText").value,
         subject: $("#aiTestSubject").value

@@ -70,9 +70,18 @@ async function getConvex() {
   if (!process.env.CONVEX_URL) return null;
   if (convexClient && convexApi) return { client: convexClient, api: convexApi };
   const { ConvexHttpClient } = await import("convex/browser");
-  const generated = await import("./convex/_generated/api.js");
+  let api;
+  try {
+    ({ api } = await import("./convex/_generated/api.js"));
+  } catch (error) {
+    // Vercel only packages tracked files; Convex generated files are commonly
+    // gitignored. `anyApi` produces the same dynamic function references we use
+    // here and keeps production from crashing when generated artifacts are absent.
+    console.warn(`Convex generated API unavailable; using dynamic API references. ${error.message}`);
+    ({ anyApi: api } = await import("convex/server"));
+  }
   convexClient = new ConvexHttpClient(process.env.CONVEX_URL);
-  convexApi = generated.api;
+  convexApi = api;
   return { client: convexClient, api: convexApi };
 }
 

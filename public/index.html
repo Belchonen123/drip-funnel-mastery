@@ -487,8 +487,10 @@
             <div id="aiResponderStatus" class="integration-grid"></div>
             <div class="ai-test-form">
               <label>
-                Lead ID
-                <input id="aiTestLeadId" placeholder="lead_...">
+                Lead
+                <input id="aiTestLeadId" list="aiTestLeadOptions" placeholder="Search by name, company, email, phone, or lead id">
+                <datalist id="aiTestLeadOptions"></datalist>
+                <small class="field-hint">Choose a CRM lead to test how the AI auto-responder would classify and answer their reply.</small>
               </label>
               <label>
                 Channel
