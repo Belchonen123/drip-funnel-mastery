@@ -693,25 +693,272 @@ async function loadAnalytics() {
   } catch { /* analytics is best-effort */ }
 }
 
+// ============================================================
+// Leads view: search, filter chips, table, bulk actions, history.
+// ============================================================
+
+const leadsState = {
+  all: [],            // every lead from /api/crm
+  filtered: [],       // after search + filter
+  selected: new Set(),
+  searchTerm: "",
+  activeFilter: "all"
+};
+
+function relativeTime(iso) {
+  if (!iso) return "—";
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t)) return "—";
+  const delta = Date.now() - t;
+  const min = Math.floor(delta / 60000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  const d = Math.floor(hr / 24);
+  if (d < 30) return `${d}d ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
+function leadStageChipClass(stage) {
+  const s = String(stage || "").toLowerCase();
+  if (s.includes("opted out") || s.includes("declined")) return "stage-chip stage-chip-red";
+  if (s.includes("hot")) return "stage-chip stage-chip-orange";
+  if (s.includes("won") || s.includes("engaged") || s.includes("qualified")) return "stage-chip stage-chip-green";
+  if (s.includes("replied") || s.includes("captured")) return "stage-chip stage-chip-blue";
+  if (s.includes("queued") || s.includes("sequence") || s.includes("call")) return "stage-chip stage-chip-indigo";
+  return "stage-chip";
+}
+
+function aiStageChip(lead) {
+  if (!lead.aiStage) return "";
+  const s = String(lead.aiStage).toLowerCase();
+  let cls = "ai-chip";
+  if (s === "hot" || s === "ready") cls += " ai-chip-hot";
+  else if (s === "warming") cls += " ai-chip-warm";
+  else if (s === "cooling") cls += " ai-chip-cool";
+  return `<span class="${cls}" title="${escapeHtml(lead.aiReason || "")}">${escapeHtml(lead.aiStage)}</span>`;
+}
+
+function aiIntentChip(lead) {
+  if (!lead.aiIntent) return "";
+  return `<span class="ai-chip ai-chip-intent" title="AI intent">${escapeHtml(lead.aiIntent)}</span>`;
+}
+
+function matchFilter(lead, filter) {
+  switch (filter) {
+    case "hot":
+      return (lead.aiStage === "hot" || lead.aiStage === "ready" || lead.replySentiment === "interested" || (Number(lead.score) >= 70 && !lead.optedOut));
+    case "replied":
+      return Boolean(lead.repliedAt);
+    case "needs-attention":
+      // hot or replied, with no human follow-up in 24h
+      if (lead.optedOut) return false;
+      const hot = lead.aiStage === "hot" || lead.aiStage === "ready" || lead.replySentiment === "interested";
+      if (!hot) return false;
+      const ageMs = lead.lastTouch ? Date.now() - new Date(lead.lastTouch).getTime() : Infinity;
+      return ageMs > 24 * 60 * 60 * 1000;
+    case "optedout":
+      return Boolean(lead.optedOut);
+    case "all":
+    default:
+      return true;
+  }
+}
+
+function matchSearch(lead, term) {
+  if (!term) return true;
+  const haystack = [
+    lead.name, lead.email, lead.phone, lead.company, lead.notes,
+    lead.title, lead.location, lead.industry, lead.aiStage, lead.aiIntent,
+    ...(Array.isArray(lead.tags) ? lead.tags : []),
+    ...(Array.isArray(lead.objections) ? lead.objections : []),
+    ...(Array.isArray(lead.competitors) ? lead.competitors : [])
+  ].map((v) => String(v || "").toLowerCase()).join(" ");
+  return haystack.includes(term.toLowerCase());
+}
+
+function applyLeadFilters() {
+  leadsState.filtered = leadsState.all.filter((lead) => (
+    matchFilter(lead, leadsState.activeFilter) && matchSearch(lead, leadsState.searchTerm)
+  ));
+  renderLeadsTable();
+}
+
+function renderLeadsTable() {
+  const body = $("#leadsTableBody");
+  const empty = $("#leadsEmpty");
+  const countEl = $("#leadsCount");
+  if (!body) return;
+
+  const leads = leadsState.filtered;
+  countEl.textContent = `${leads.length} lead${leads.length === 1 ? "" : "s"}${leadsState.searchTerm || leadsState.activeFilter !== "all" ? " (filtered)" : ""}`;
+
+  if (!leads.length) {
+    body.innerHTML = "";
+    empty.classList.remove("hidden");
+    return;
+  }
+  empty.classList.add("hidden");
+
+  body.innerHTML = leads.map((lead) => {
+    const badges = leadBadges(lead);
+    const chips = [aiStageChip(lead), aiIntentChip(lead)].filter(Boolean).join(" ");
+    const checked = leadsState.selected.has(lead.id) ? "checked" : "";
+    return `
+      <tr class="${lead.optedOut ? "is-optedout" : ""}" data-lead-id="${escapeHtml(lead.id)}">
+        <td class="leads-checkbox-col" onclick="event.stopPropagation()">
+          <input type="checkbox" class="lead-select" data-lead-id="${escapeHtml(lead.id)}" ${checked}>
+        </td>
+        <td class="lead-cell-primary">
+          <div class="lead-name">${escapeHtml(lead.name || "(no name)")}</div>
+          <div class="lead-sub">
+            ${escapeHtml(lead.company || "")}${lead.email ? ` &middot; ${escapeHtml(lead.email)}` : ""}${lead.phone ? ` &middot; ${escapeHtml(lead.phone)}` : ""}
+          </div>
+          ${badges ? `<div class="lead-badges">${badges}</div>` : ""}
+        </td>
+        <td><span class="${leadStageChipClass(lead.stage)}">${escapeHtml(lead.stage || "New")}</span></td>
+        <td>${chips || '<span class="muted">&mdash;</span>'}</td>
+        <td class="num">${escapeHtml(String(lead.score || 0))}</td>
+        <td class="muted">${escapeHtml(relativeTime(lead.lastTouch))}</td>
+        <td class="lead-cell-next">${escapeHtml(lead.nextAction || "—")}</td>
+      </tr>
+    `;
+  }).join("");
+
+  bindLeadRowClicks();
+  bindLeadCheckboxes();
+}
+
+function bindLeadRowClicks() {
+  document.querySelectorAll("#leadsTableBody tr[data-lead-id]").forEach((row) => {
+    row.addEventListener("click", () => openLeadEditor(row.dataset.leadId));
+    row.addEventListener("keydown", (e) => { if (e.key === "Enter") openLeadEditor(row.dataset.leadId); });
+    row.tabIndex = 0;
+  });
+}
+
+function bindLeadCheckboxes() {
+  document.querySelectorAll(".lead-select").forEach((cb) => {
+    cb.addEventListener("change", (e) => {
+      const id = cb.dataset.leadId;
+      if (cb.checked) leadsState.selected.add(id);
+      else leadsState.selected.delete(id);
+      updateBulkBar();
+      e.stopPropagation();
+    });
+  });
+}
+
+function updateBulkBar() {
+  const bar = $("#bulkBar");
+  const count = leadsState.selected.size;
+  $("#bulkCount").textContent = `${count} selected`;
+  bar.classList.toggle("hidden", count === 0);
+  const selectAll = $("#bulkSelectAll");
+  if (selectAll) selectAll.checked = count > 0 && count === leadsState.filtered.length;
+}
+
+async function runBulkAction(action) {
+  const ids = [...leadsState.selected];
+  if (!ids.length) return;
+  let value;
+  let confirmMsg;
+  switch (action) {
+    case "tag":
+      value = $("#bulkTagValue").value.trim();
+      if (!value) { notify("Enter a tag name first.", { type: "error" }); return; }
+      break;
+    case "score":
+      value = Number($("#bulkScoreValue").value);
+      if (!Number.isFinite(value)) { notify("Enter a numeric score.", { type: "error" }); return; }
+      break;
+    case "optout":
+      confirmMsg = `Opt out ${ids.length} lead${ids.length === 1 ? "" : "s"}? This suppresses all queued and future touches.`;
+      if (!await confirmAction(confirmMsg, { title: "Opt out leads?", danger: true, confirmLabel: "Opt out" })) return;
+      break;
+    case "delete":
+      confirmMsg = `Permanently delete ${ids.length} lead${ids.length === 1 ? "" : "s"}? Activities tied to deleted leads will be orphaned.`;
+      if (!await confirmAction(confirmMsg, { title: "Delete leads?", danger: true, confirmLabel: "Delete" })) return;
+      break;
+  }
+  try {
+    const result = await api("/api/leads/bulk", {
+      method: "POST",
+      body: JSON.stringify({ leadIds: ids, action, value })
+    });
+    toast(`${action}: ${result.applied} applied, ${result.skipped} skipped`, "success");
+    leadsState.selected.clear();
+    await refreshCrm({ skipAuthPrompt: true });
+  } catch (error) {
+    notify(`Bulk action failed: ${error.message}`, { type: "error" });
+  }
+}
+
+function bindLeadsToolbar() {
+  const search = $("#leadSearch");
+  if (search) {
+    let t;
+    search.addEventListener("input", () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        leadsState.searchTerm = search.value.trim();
+        applyLeadFilters();
+      }, 150);
+    });
+  }
+  document.querySelectorAll("#leadsFilters .filter-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      document.querySelectorAll("#leadsFilters .filter-chip").forEach((c) => c.classList.remove("is-active"));
+      chip.classList.add("is-active");
+      leadsState.activeFilter = chip.dataset.filter;
+      applyLeadFilters();
+    });
+  });
+  const selectAll = $("#bulkSelectAll");
+  if (selectAll) {
+    selectAll.addEventListener("change", () => {
+      if (selectAll.checked) leadsState.filtered.forEach((l) => leadsState.selected.add(l.id));
+      else leadsState.selected.clear();
+      renderLeadsTable();
+      updateBulkBar();
+    });
+  }
+  document.querySelectorAll("#bulkBar [data-bulk]").forEach((btn) => {
+    btn.addEventListener("click", () => runBulkAction(btn.dataset.bulk));
+  });
+  const bulkClear = $("#bulkClear");
+  if (bulkClear) bulkClear.addEventListener("click", () => {
+    leadsState.selected.clear();
+    renderLeadsTable();
+    updateBulkBar();
+  });
+  const rescoreBtn = $("#rescoreAllAi");
+  if (rescoreBtn) rescoreBtn.addEventListener("click", async () => {
+    rescoreBtn.disabled = true;
+    rescoreBtn.textContent = "Scoring...";
+    try {
+      const r = await api("/api/leads/ai-score-all", { method: "POST" });
+      if (r.enabled) toast(`AI scored ${r.scored} leads`, "success");
+      else notify("AI scoring is disabled. Set AI_LEAD_SCORING=1 + ANTHROPIC_API_KEY in env.", { type: "error" });
+      await refreshCrm({ skipAuthPrompt: true });
+    } catch (error) {
+      notify(error.message, { type: "error" });
+    } finally {
+      rescoreBtn.disabled = false;
+      rescoreBtn.textContent = "AI rescore all";
+    }
+  });
+}
+
 function renderCrm(db) {
-  $("#crmLeads").innerHTML = (db.leads || []).map((lead) => `
-    <article class="crm-card${lead.optedOut ? " is-optedout" : ""}" data-lead-id="${escapeHtml(lead.id)}" tabindex="0" title="Edit lead">
-      <h3>${escapeHtml(lead.name)}</h3>
-      <p>${escapeHtml(lead.company)}</p>
-      <div class="metric-row">
-        <span>${escapeHtml(lead.stage)}</span>
-        <span>Score ${escapeHtml(lead.score)}</span>
-        <span>${escapeHtml(lead.nextAction || "No next action")}</span>
-        ${lead.owner ? `<span>${escapeHtml(lead.owner)}</span>` : ""}
-        ${lead.source ? `<span>${escapeHtml(lead.source)}</span>` : ""}
-      </div>
-      ${leadBadges(lead)}
-      ${Array.isArray(lead.tags) && lead.tags.length ? `<div class="metric-row">${lead.tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div>` : ""}
-      <p>${escapeHtml(lead.email || "No email")} / ${escapeHtml(lead.phone || "No phone")}</p>
-      ${lead.notes ? `<p>${escapeHtml(lead.notes)}</p>` : ""}
-    </article>
-  `).join("") || `<p>No leads yet.</p>`;
-  bindLeadClicks();
+  leadsState.all = db.leads || [];
+  // Drop selections for leads no longer in the dataset.
+  for (const id of [...leadsState.selected]) {
+    if (!leadsState.all.some((l) => l.id === id)) leadsState.selected.delete(id);
+  }
+  applyLeadFilters();
+  updateBulkBar();
   loadAnalytics();
 
   $("#activityFeed").innerHTML = (db.activities || []).slice(0, 40).map(activityMarkup).join("") || `<p>No activity yet.</p>`;
@@ -762,8 +1009,47 @@ function bindLeadClicks() {
   });
 }
 
+// ============================================================
+// Lead detail modal: History (full thread + audio + AI summary), Facts
+// (extracted from correspondence), Edit (existing form).
+// ============================================================
+
+let _activeLeadId = null;
+
 async function openLeadEditor(leadId) {
-  const lead = await api(`/api/leads/${encodeURIComponent(leadId)}`);
+  _activeLeadId = leadId;
+  // Fetch the rich /thread payload (lead + chronological thread + facts).
+  // Falls back to /api/leads/:id if /thread isn't available.
+  let payload;
+  try { payload = await api(`/api/leads/${encodeURIComponent(leadId)}/thread`, { skipAuthPrompt: true }); }
+  catch {
+    const lead = await api(`/api/leads/${encodeURIComponent(leadId)}`);
+    payload = { lead, thread: [], facts: lead };
+  }
+  const lead = payload.lead || {};
+
+  // Header chips: stage + AI labels + DNC badge
+  $("#leadModalTitle").textContent = lead.name || "Lead";
+  $("#leadModalSubtitle").textContent = lead.company ? `${lead.company}${lead.email ? ` · ${lead.email}` : ""}` : "CRM record";
+  const headerChips = [
+    `<span class="${leadStageChipClass(lead.stage)}">${escapeHtml(lead.stage || "New")}</span>`,
+    lead.aiStage ? aiStageChip(lead) : "",
+    lead.aiIntent ? aiIntentChip(lead) : "",
+    lead.optedOut ? `<span class="badge badge-optout">DNC</span>` : ""
+  ].filter(Boolean).join(" ");
+  $("#leadModalChips").innerHTML = headerChips;
+  $("#leadActionOptOut").style.display = lead.optedOut ? "none" : "";
+
+  // Default tab: History (most useful when triaging a reply)
+  setLeadTab("history");
+
+  // Render history thread
+  renderLeadThread(payload.thread || []);
+
+  // Render facts panel
+  renderLeadFacts(payload.facts || lead);
+
+  // Edit form (existing)
   $("#leadEditorId").value = lead.id;
   $("#leadEditorName").value = lead.name || "";
   $("#leadEditorCompany").value = lead.company || "";
@@ -779,8 +1065,196 @@ async function openLeadEditor(leadId) {
   $("#leadModal").classList.remove("hidden");
 }
 
+function setLeadTab(name) {
+  document.querySelectorAll(".lead-tab").forEach((t) => t.classList.toggle("is-active", t.dataset.leadtab === name));
+  document.querySelectorAll(".lead-tab-panel").forEach((p) => p.classList.toggle("is-active", p.dataset.leadpanel === name));
+}
+
+function renderLeadThread(entries) {
+  const container = $("#leadHistoryThread");
+  if (!container) return;
+  if (!entries.length) {
+    container.innerHTML = `<div class="empty-state compact-empty"><strong>No history yet</strong><span>Activity will appear here as touches go out and replies come in.</span></div>`;
+    return;
+  }
+  container.innerHTML = entries.map(threadEntryMarkup).join("");
+}
+
+function threadEntryMarkup(entry) {
+  const dir = entry.direction || "system";
+  const channel = entry.channel || "";
+  const timeLabel = relativeTime(entry.at);
+
+  // Call entries get a rich card with audio + transcript + summary.
+  if (entry.channel === "call" && (entry.recordingUrl || entry.callSummary || entry.transcriptTurns)) {
+    return callEntryMarkup(entry, timeLabel);
+  }
+
+  // System / log rows are subtle.
+  if (dir === "system") {
+    return `<div class="thread-row thread-system">
+      <span class="thread-time">${escapeHtml(timeLabel)}</span>
+      <span class="thread-icon">${threadIcon(entry)}</span>
+      <span class="thread-text muted">${escapeHtml(entry.title || entry.detail || entry.body || "")}</span>
+    </div>`;
+  }
+
+  // Standard SMS / email / call (no recording yet) bubble.
+  return `<div class="thread-row thread-${dir}">
+    <span class="thread-icon">${threadIcon(entry)}</span>
+    <div class="thread-bubble">
+      ${entry.subject ? `<div class="thread-subject">${escapeHtml(entry.subject)}</div>` : ""}
+      <div class="thread-body">${lineBreaks((entry.body || entry.title || "").slice(0, 1200))}</div>
+      <div class="thread-meta">
+        <span class="muted">${escapeHtml(channel || entry.type || "")}${entry.status ? ` · ${escapeHtml(entry.status)}` : ""}</span>
+        <span class="muted">${escapeHtml(timeLabel)}</span>
+      </div>
+    </div>
+  </div>`;
+}
+
+function callEntryMarkup(entry, timeLabel) {
+  const dur = entry.callDurationMs ? Math.round(entry.callDurationMs / 1000) : null;
+  const sentimentChip = entry.userSentiment
+    ? `<span class="ai-chip">${escapeHtml(entry.userSentiment)}</span>` : "";
+  const vmChip = entry.inVoicemail
+    ? `<span class="badge badge-warn">📭 voicemail</span>` : "";
+  const successChip = entry.callSuccessful === true
+    ? `<span class="badge badge-success">✓ successful</span>`
+    : entry.callSuccessful === false
+    ? `<span class="badge badge-fail">✗ unsuccessful</span>` : "";
+  const audio = entry.recordingUrl
+    ? `<audio controls preload="none" src="${escapeHtml(entry.recordingUrl)}" class="thread-audio"></audio>`
+    : "";
+  const turnsId = `turns_${entry.id}`;
+  const turns = Array.isArray(entry.transcriptTurns) && entry.transcriptTurns.length
+    ? `<details class="thread-transcript">
+        <summary>Show transcript (${entry.transcriptTurns.length} turns)</summary>
+        <div id="${escapeHtml(turnsId)}">
+          ${entry.transcriptTurns.map((t) => (
+            `<div class="turn turn-${escapeHtml((t.role || "").toLowerCase())}"><strong>${escapeHtml(t.role || "")}:</strong> ${escapeHtml(t.text || "")}</div>`
+          )).join("")}
+        </div>
+      </details>` : "";
+  return `<div class="thread-row thread-us">
+    <span class="thread-icon">📞</span>
+    <div class="thread-bubble call-card">
+      <div class="thread-meta call-meta">
+        <strong>Outbound call</strong>
+        ${dur !== null ? `<span class="muted">· ${dur}s</span>` : ""}
+        ${sentimentChip} ${vmChip} ${successChip}
+        <span class="muted">· ${escapeHtml(timeLabel)}</span>
+      </div>
+      ${entry.callSummary ? `<div class="call-summary"><span class="muted">AI summary:</span> ${escapeHtml(entry.callSummary)}</div>` : ""}
+      ${audio}
+      ${turns}
+      ${entry.disconnectionReason ? `<div class="muted small">Ended: ${escapeHtml(entry.disconnectionReason)}</div>` : ""}
+    </div>
+  </div>`;
+}
+
+function threadIcon(entry) {
+  if (entry.type && entry.type.startsWith("ai_")) return "🤖";
+  if (entry.type === "enrichment") return "🔍";
+  if (entry.channel === "email") return "✉";
+  if (entry.channel === "sms") return "💬";
+  if (entry.channel === "call") return "📞";
+  return "·";
+}
+
+function renderLeadFacts(facts) {
+  const scalarsEl = $("#leadFactsScalars");
+  const listsEl = $("#leadFactsLists");
+  if (!scalarsEl || !listsEl) return;
+
+  const scalarRows = [
+    ["AI Stage", facts.aiStage],
+    ["AI Intent", facts.aiIntent],
+    ["AI Confidence", facts.aiConfidence ? `${Math.round(facts.aiConfidence * 100)}%` : ""],
+    ["AI Reason", facts.aiReason],
+    ["Title", facts.title],
+    ["Company size", facts.companySize],
+    ["Industry", facts.industry],
+    ["Location", facts.location],
+    ["Timezone", facts.timezone],
+    ["Best time", facts.bestTime],
+    ["Decision timeline", facts.decisionTimeline],
+    ["Budget", facts.budget],
+    ["Domain", facts.domain],
+    ["LinkedIn", facts.linkedin ? `<a href="${escapeHtml(facts.linkedin)}" target="_blank" rel="noopener">${escapeHtml(facts.linkedin)}</a>` : ""],
+    ["Replied at", facts.repliedAt ? relativeTime(facts.repliedAt) : ""],
+    ["Reply sentiment", facts.replySentiment],
+    ["Opted out at", facts.optedOutAt ? relativeTime(facts.optedOutAt) : ""]
+  ].filter(([, v]) => v && String(v).trim());
+
+  if (!scalarRows.length) {
+    scalarsEl.innerHTML = `<div class="empty-state compact-empty"><strong>No facts learned yet</strong><span>Facts auto-extracted from inbound replies will appear here.</span></div>`;
+  } else {
+    scalarsEl.innerHTML = scalarRows.map(([k, v]) => (
+      `<div class="fact-row"><div class="fact-key">${escapeHtml(k)}</div><div class="fact-value">${k === "LinkedIn" ? v : escapeHtml(String(v))}</div></div>`
+    )).join("");
+  }
+
+  const listGroups = [
+    ["Objections", facts.objections],
+    ["Competitors", facts.competitors],
+    ["Mentioned topics", facts.mentionedTopics],
+    ["URLs", facts.mentionedUrls]
+  ].filter(([, arr]) => Array.isArray(arr) && arr.length);
+
+  listsEl.innerHTML = listGroups.map(([label, arr]) => `
+    <div class="fact-list">
+      <div class="fact-list-label">${escapeHtml(label)}</div>
+      <div class="fact-chips">
+        ${arr.map((v) => label === "URLs"
+          ? `<a class="fact-chip" href="${escapeHtml(v)}" target="_blank" rel="noopener">${escapeHtml(v)}</a>`
+          : `<span class="fact-chip">${escapeHtml(v)}</span>`
+        ).join("")}
+      </div>
+    </div>
+  `).join("");
+}
+
+function bindLeadModalTabs() {
+  document.querySelectorAll(".lead-tab").forEach((t) => {
+    t.addEventListener("click", () => setLeadTab(t.dataset.leadtab));
+  });
+  const optOutBtn = $("#leadActionOptOut");
+  if (optOutBtn) optOutBtn.addEventListener("click", async () => {
+    if (!_activeLeadId) return;
+    if (!await confirmAction("Manually opt this lead out? All queued touches stop.", { title: "Opt out lead?", danger: true, confirmLabel: "Opt out" })) return;
+    try {
+      await api(`/api/leads/${encodeURIComponent(_activeLeadId)}/optout`, { method: "POST" });
+      toast("Lead opted out", "success");
+      await refreshCrm({ skipAuthPrompt: true });
+      openLeadEditor(_activeLeadId);
+    } catch (error) {
+      notify(error.message, { type: "error" });
+    }
+  });
+  const aiScoreBtn = $("#leadActionAiScore");
+  if (aiScoreBtn) aiScoreBtn.addEventListener("click", async () => {
+    if (!_activeLeadId) return;
+    aiScoreBtn.disabled = true;
+    aiScoreBtn.textContent = "Scoring...";
+    try {
+      const r = await api(`/api/leads/${encodeURIComponent(_activeLeadId)}/ai-score`, { method: "POST" });
+      if (r.ok) toast(`AI scored: ${r.result.aiStage} / ${r.result.aiIntent}`, "success");
+      else notify("AI scoring returned no result. Check AI_LEAD_SCORING + ANTHROPIC_API_KEY.", { type: "error" });
+      await refreshCrm({ skipAuthPrompt: true });
+      openLeadEditor(_activeLeadId);
+    } catch (error) {
+      notify(error.message, { type: "error" });
+    } finally {
+      aiScoreBtn.disabled = false;
+      aiScoreBtn.textContent = "AI score";
+    }
+  });
+}
+
 function closeLeadEditor() {
   $("#leadModal").classList.add("hidden");
+  _activeLeadId = null;
 }
 
 function bindActivityClicks() {
@@ -1165,6 +1639,8 @@ function connectLiveUpdates() {
 
 async function boot() {
   addLead();
+  bindLeadsToolbar();
+  bindLeadModalTabs();
   const health = await api("/api/health");
   renderStatus(health.status);
   await Promise.allSettled([
