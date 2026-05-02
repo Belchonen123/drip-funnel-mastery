@@ -16,7 +16,9 @@ let convexApi = null;
 let lastQueueTick = { ranAt: null, processed: 0, syncedCalls: 0, error: "" };
 
 loadEnv();
-ensureDataFile();
+// On serverless platforms (ex: Vercel), the code filesystem can be read-only.
+// We use Convex as the primary store there and avoid creating local files.
+if (!process.env.VERCEL) ensureDataFile();
 
 async function getConvex() {
   if (!process.env.CONVEX_URL) return null;
@@ -131,11 +133,81 @@ function ensureDataFile() {
 }
 
 async function readDb() {
+  if (process.env.CONVEX_URL && process.env.VERCEL) {
+    const convex = await getConvex();
+    if (!convex) return { campaigns: [], leads: [], activities: [], createdAt: new Date().toISOString() };
+    const dump = await convex.client.query(convex.api.crm.dump, {});
+    const leads = (dump.leads || []).map((doc) => ({
+      id: doc.localId,
+      name: doc.name,
+      company: doc.company,
+      email: doc.email,
+      phone: doc.phone,
+      stage: doc.stage,
+      score: doc.score,
+      source: doc.source || "",
+      owner: doc.owner || "",
+      tags: doc.tags || [],
+      nextAction: doc.nextAction,
+      notes: doc.notes,
+      lastTouch: doc.lastTouch || "",
+      updatedAt: doc.updatedAt || ""
+    }));
+    const campaigns = (dump.campaigns || []).map((doc) => ({
+      id: doc.localId,
+      name: doc.name,
+      goal: doc.goal,
+      tone: doc.tone,
+      summary: doc.summary,
+      generatedBy: doc.generatedBy || "",
+      steps: Array.isArray(doc.steps) ? doc.steps.map((s) => ({
+        channel: s.channel,
+        title: s.title,
+        when: s.when,
+        delayMinutes: s.delayMinutes,
+        body: s.body,
+        subject: s.subject || "",
+        html: s.html || ""
+      })) : [],
+      status: doc.status,
+      description: doc.description,
+      audience: doc.audience,
+      offer: doc.offer,
+      retellAgentId: doc.retellAgentId || "",
+      createdAt: doc.createdAt,
+      updatedAt: doc.updatedAt || ""
+    }));
+    const activities = (dump.activities || []).map((doc) => ({
+      id: doc.localId,
+      campaignId: doc.campaignId || null,
+      leadId: doc.leadId || null,
+      channel: doc.channel,
+      title: doc.title,
+      body: doc.body,
+      subject: doc.subject || "",
+      html: doc.html || "",
+      scheduledFor: doc.scheduledFor,
+      dueAt: doc.dueAt || "",
+      status: doc.status,
+      provider: doc.provider,
+      providerId: doc.providerId || null,
+      detail: doc.detail,
+      attempts: doc.attempts || 0,
+      createdAt: doc.createdAt,
+      updatedAt: doc.updatedAt || ""
+    }));
+    return { campaigns, leads, activities, createdAt: new Date().toISOString() };
+  }
+
   const text = await fs.readFile(DB_FILE, "utf8");
   return JSON.parse(text);
 }
 
 async function writeDb(db) {
+  if (process.env.CONVEX_URL && process.env.VERCEL) {
+    await syncDbToConvex(db);
+    return;
+  }
   await fs.writeFile(DB_FILE, JSON.stringify(db, null, 2));
 }
 
@@ -171,6 +243,15 @@ function convexCampaign(campaign) {
     tone: campaign.tone || "",
     summary: campaign.summary || "",
     generatedBy: cleanOptional(campaign.generatedBy),
+    steps: Array.isArray(campaign.steps) ? campaign.steps.map((step) => ({
+      channel: String(step.channel || "").trim(),
+      title: String(step.title || "").trim(),
+      when: String(step.when || "").trim(),
+      delayMinutes: Number(step.delayMinutes || 0),
+      body: String(step.body || ""),
+      subject: cleanOptional(step.subject),
+      html: cleanOptional(step.html)
+    })) : [],
     status: campaign.status || "",
     description: campaign.description || "",
     audience: campaign.audience || "",
@@ -232,6 +313,11 @@ async function getConvexCounts() {
 }
 
 async function writeDbAndSync(db) {
+  if (process.env.CONVEX_URL && process.env.VERCEL) {
+    // Serverless: Convex is the primary store; do not write local files.
+    await syncDbToConvex(db);
+    return;
+  }
   await writeDb(db);
   try {
     db.lastConvexSync = await syncDbToConvex(db);

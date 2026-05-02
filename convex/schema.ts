@@ -26,6 +26,15 @@ export default defineSchema({
     tone: v.string(),
     summary: v.string(),
     generatedBy: v.optional(v.string()),
+    steps: v.optional(v.array(v.object({
+      channel: v.string(),
+      title: v.string(),
+      when: v.string(),
+      delayMinutes: v.number(),
+      body: v.string(),
+      subject: v.optional(v.string()),
+      html: v.optional(v.string())
+    }))),
     status: v.string(),
     description: v.string(),
     audience: v.string(),

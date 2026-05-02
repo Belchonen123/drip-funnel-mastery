@@ -25,6 +25,15 @@ const campaignArgs = {
   tone: v.string(),
   summary: v.string(),
   generatedBy: v.optional(v.string()),
+  steps: v.optional(v.array(v.object({
+    channel: v.string(),
+    title: v.string(),
+    when: v.string(),
+    delayMinutes: v.number(),
+    body: v.string(),
+    subject: v.optional(v.string()),
+    html: v.optional(v.string())
+  }))),
   status: v.string(),
   description: v.string(),
   audience: v.string(),
@@ -110,5 +119,15 @@ export const counts = query({
       campaigns: campaigns.length,
       activities: activities.length
     };
+  }
+});
+
+export const dump = query({
+  args: {},
+  handler: async (ctx) => {
+    const leads = await ctx.db.query("leads").collect();
+    const campaigns = await ctx.db.query("campaigns").collect();
+    const activities = await ctx.db.query("activities").collect();
+    return { leads, campaigns, activities };
   }
 });
