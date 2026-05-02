@@ -9,6 +9,9 @@ const { ENV_KEYS, sendEmail, sendSms, startAiCall, getAiCall, listRetellAgents, 
 const { classifyReply, classifyReplyWithAi } = require("./src/replyClassifier");
 const { adjustForSchedule, resolveSchedule } = require("./src/schedule");
 const { computeAnalytics } = require("./src/analytics");
+const { applyVariant } = require("./src/variants");
+const { computeLeadScore, rescoreAll } = require("./src/scoring");
+const { emitEvent } = require("./src/outbox");
 
 const PORT = Number(process.env.PORT || 4177);
 const ROOT = __dirname;
@@ -507,6 +510,54 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
     createdAt: now
   });
 
+  // Auto-responder: TCPA confirmation when lead opted out via SMS.
+  if (lead && classification.intent === "opt_out" && channel === "sms" && process.env.OPTOUT_AUTORESPONSE !== "0") {
+    try {
+      const confirmText = process.env.OPTOUT_CONFIRMATION_TEXT
+        || "You're unsubscribed and won't receive further messages. Reply HELP for help.";
+      const r = await sendSms({
+        campaign: { name: "TCPA confirmation", goal: "", tone: "" },
+        lead,
+        step: { channel: "sms", body: confirmText, title: "Opt-out confirmation" }
+      });
+      db.activities.unshift({
+        id: id("act"),
+        campaignId: null,
+        leadId: lead.id,
+        channel: "sms",
+        title: "Opt-out confirmation",
+        body: confirmText,
+        scheduledFor: "auto",
+        status: r.status || "sent",
+        provider: r.provider || "auto",
+        providerId: r.id || null,
+        detail: r.detail || "Opt-out confirmation sent.",
+        createdAt: new Date().toISOString()
+      });
+    } catch (error) {
+      console.error("opt-out confirmation failed", error.message);
+    }
+  }
+
+  // Re-score the lead from updated activity log.
+  if (lead) lead.score = computeLeadScore(lead, db.activities);
+
+  // Outbound webhook for integrators.
+  if (lead) {
+    const eventName = classification.intent === "opt_out" ? "lead.opted_out"
+      : classification.intent === "interested" ? "lead.replied_interested"
+      : classification.intent === "declined" ? "lead.replied_declined"
+      : "lead.replied";
+    emitEvent(eventName, {
+      leadId: lead.id,
+      channel,
+      sentiment: classification.intent,
+      confidence: classification.confidence,
+      message: String(text || "").slice(0, 500),
+      receivedAt: now
+    }).catch(() => {});
+  }
+
   return { classification, pausedCount };
 }
 
@@ -678,6 +729,27 @@ async function executeActivity(activity, db, campaign, lead, selectedAgentId) {
       id: null,
       detail: "Email follow-up is queued until the AI call captures or confirms an email address."
     };
+  }
+  // Optional per-touch personalization (env-gated, AI-key-required, never blocks the send).
+  if (
+    process.env.PERSONALIZE_ON_SEND === "1" &&
+    process.env.ANTHROPIC_API_KEY &&
+    activity.channel !== "call" // call scripts are passed through Retell dynamic vars; don't double-rewrite
+  ) {
+    try {
+      const rewritten = await rewriteActivityWithClaude({
+        channel: activity.channel,
+        title: activity.title,
+        body: step.body,
+        campaign,
+        lead
+      });
+      step.body = rewritten.body || step.body;
+      step.subject = rewritten.subject || step.subject;
+      step.html = rewritten.html || step.html;
+    } catch {
+      // Personalization is best-effort; fall through with the original copy.
+    }
   }
   let result;
   if (activity.channel === "email") result = await sendEmail({ campaign, lead, step });
@@ -869,7 +941,9 @@ async function orchestrateCampaign(payload) {
     mergedLead.lastTouch = startedAt;
     mergedLead.nextAction = campaign.steps[0] ? campaign.steps[0].title : "Review response";
 
-    for (const step of campaign.steps) {
+    for (let stepIndex = 0; stepIndex < campaign.steps.length; stepIndex += 1) {
+      const baseStep = campaign.steps[stepIndex];
+      const { step, variantIndex } = applyVariant(baseStep, mergedLead.id, `${campaignRecord.id}:${stepIndex}`);
       const dueAt = dueDateForStep(startedAt, step, campaignRecord);
       const activity = {
         id: id("act"),
@@ -878,12 +952,15 @@ async function orchestrateCampaign(payload) {
         channel: step.channel,
         title: step.title,
         body: step.body,
+        subject: step.subject || "",
+        html: step.html || "",
+        variantIndex,
         scheduledFor: step.when,
         dueAt,
         status: "queued",
         provider: "crm",
         providerId: null,
-        detail: `Queued for ${step.when}.`,
+        detail: `Queued for ${step.when}.${variantIndex !== null ? ` Variant ${variantIndex + 1}.` : ""}`,
         attempts: 0,
         createdAt: startedAt
       };
@@ -1301,6 +1378,12 @@ async function handleApi(req, res, url) {
     const at = url.searchParams.get("at") || new Date().toISOString();
     const adjusted = adjustForSchedule(at, { schedule: { timezone: tz, quietHoursStart: start, quietHoursEnd: end } });
     return json(res, 200, { input: at, adjusted, schedule: resolveSchedule({ schedule: { timezone: tz, quietHoursStart: start, quietHoursEnd: end } }) });
+  }
+  if (req.method === "POST" && url.pathname === "/api/leads/rescore") {
+    const db = await readDb();
+    rescoreAll(db);
+    await writeDbAndSync(db);
+    return json(res, 200, { ok: true, leads: db.leads.length });
   }
   if (req.method === "POST" && url.pathname.match(/^\/api\/leads\/[^/]+\/optout$/)) {
     const leadId = decodeURIComponent(url.pathname.split("/")[3]);
