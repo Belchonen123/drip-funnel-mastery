@@ -162,11 +162,7 @@
                   </label>
                 </div>
 
-                <label>
-                  Booking link (Cal.com / Calendly)
-                  <input id="bookingUrl" placeholder="https://cal.com/team/intro">
-                </label>
-                <p class="setup-note">Insert <code>{{booking.url}}</code> in any call script, SMS, or email to drop this link automatically.</p>
+                <p class="setup-note">Booking links are managed in Settings. Use <code>{{booking.url}}</code> in any call script, SMS, or email to insert the configured link.</p>
 
                 <label>
                   Drip template (optional)
@@ -369,6 +365,10 @@
               <label>
                 Convex deploy key
                 <input id="CONVEX_DEPLOY_KEY" type="password" autocomplete="off" placeholder="Leave blank to keep existing">
+              </label>
+              <label>
+                Booking link (Cal.com / Calendly)
+                <input id="bookingUrl" placeholder="https://cal.com/team/intro">
               </label>
             </div>
             <p class="setup-note settings-body" id="settingsNote">Keys are stored locally in this project folder. No channel runs in fake-send mode.</p>
