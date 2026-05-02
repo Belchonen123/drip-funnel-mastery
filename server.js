@@ -17,6 +17,7 @@ const { enqueueBranch, findCampaignForLead } = require("./src/branching");
 const sse = require("./src/events");
 const aiResponder = require("./src/aiResponder");
 const enrichment = require("./src/enrichment");
+const aiEnrichment = require("./src/aiEnrichment");
 const aiScoring = require("./src/aiScoring");
 const { recommend } = require("./src/recommendations");
 const { cleanInboundEmail } = require("./src/emailParse");
@@ -1346,6 +1347,19 @@ async function importCsvLeads(csvText) {
   let enrichResult = { enabled: false, enriched: 0 };
   try {
     enrichResult = await enrichment.enrichLeads(parsed);
+    // If Clearbit didn't enrich (or isn't configured), try AI web search.
+    if (!enrichResult.enabled || enrichResult.enriched < parsed.length) {
+      try {
+        const aiResult = await aiEnrichment.enrichLeadsWeb(parsed);
+        if (aiResult.enabled) {
+          enrichResult = {
+            enabled: true,
+            enriched: (enrichResult.enriched || 0) + aiResult.enriched,
+            via: enrichResult.enabled ? "clearbit+ai_web" : "ai_web"
+          };
+        }
+      } catch (error) { console.error("ai web enrichment failed", error.message); }
+    }
   } catch (error) {
     console.error("enrichment failed", error.message);
   }
@@ -1944,6 +1958,30 @@ async function handleApi(req, res, url) {
     const result = await applyReplyToLead({ db, lead, channel: "manual", text: "STOP (manual)", providerId: null, fromNumber: "", useAi: false });
     await writeDbAndSync(db);
     return json(res, 200, { ok: true, pausedCount: result.pausedCount });
+  }
+  if (req.method === "POST" && url.pathname.match(/^\/api\/leads\/[^/]+\/enrich$/)) {
+    const leadId = decodeURIComponent(url.pathname.split("/")[3]);
+    return await withDbLock("enrich-lead", async () => {
+      const db = await readDb();
+      const lead = db.leads.find((l) => l.id === leadId);
+      if (!lead) return json(res, 404, { error: "Lead not found" });
+      const result = await aiEnrichment.enrichLeadsWeb([lead], { force: true });
+      await writeDbAndSync(db);
+      return json(res, 200, {
+        ok: true,
+        enabled: result.enabled,
+        enriched: result.enriched,
+        lead: leadSnapshot(lead)
+      });
+    });
+  }
+  if (req.method === "POST" && url.pathname === "/api/leads/enrich-all") {
+    return await withDbLock("enrich-all", async () => {
+      const db = await readDb();
+      const result = await aiEnrichment.enrichLeadsWeb(db.leads || []);
+      await writeDbAndSync(db);
+      return json(res, 200, result);
+    });
   }
   return json(res, 404, { error: "Not found" });
 }
