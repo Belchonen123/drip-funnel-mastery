@@ -34,20 +34,63 @@ const state = {
 const $ = (selector) => document.querySelector(selector);
 const ADMIN_TOKEN_KEY = "dripFunnelAdminToken";
 const COMMAND_HEADER_COLLAPSED_KEY = "dripFunnelCommandHeaderCollapsed";
+let planBusyTimer = null;
+let planBusyStartedAt = 0;
+
+function formatElapsed(ms) {
+  const seconds = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function updatePlanProgress(label = "Generating plan") {
+  const timer = $("#planProgressTimer");
+  const text = $("#planProgressText");
+  const title = $("#planProgressTitle");
+  const elapsed = Date.now() - planBusyStartedAt;
+  const seconds = Math.floor(elapsed / 1000);
+  if (timer) timer.textContent = formatElapsed(elapsed);
+  document.querySelectorAll("[data-button-timer]").forEach((node) => {
+    node.textContent = formatElapsed(elapsed);
+  });
+  if (title) title.textContent = label;
+  if (text) {
+    const messages = [
+      "Mastery is reading the brief and shaping the campaign strategy.",
+      "Building the AI call script, SMS opener, and email follow-up sequence.",
+      "Checking the touch map for timing, channels, and CRM-ready next steps.",
+      "This multi-step drip funnel can take a little while. The app is still working."
+    ];
+    text.textContent = messages[Math.min(messages.length - 1, Math.floor(seconds / 8))];
+  }
+}
 
 function setPlanBusy(isBusy, label = "Generating plan") {
   state.planBusy = Boolean(isBusy);
+  const progress = $("#planProgress");
   for (const button of [$("#previewCampaign"), $("#launchCampaign"), $("#launchCampaignTop"), $("#aiGenerateAll")]) {
     if (!button) continue;
     button.disabled = state.planBusy;
     button.setAttribute("aria-disabled", state.planBusy ? "true" : "false");
+  }
+  if (state.planBusy) {
+    if (!planBusyStartedAt) planBusyStartedAt = Date.now();
+    if (progress) progress.classList.remove("hidden");
+    updatePlanProgress(label);
+    clearInterval(planBusyTimer);
+    planBusyTimer = setInterval(() => updatePlanProgress(label), 1000);
+  } else {
+    clearInterval(planBusyTimer);
+    planBusyTimer = null;
+    planBusyStartedAt = 0;
+    if (progress) progress.classList.add("hidden");
   }
   const preview = $("#previewCampaign");
   if (preview) {
     if (state.planBusy) {
       preview.classList.add("is-loading");
       preview.setAttribute("aria-busy", "true");
-      preview.innerHTML = `<span class="btn-dots" aria-hidden="true"></span> ${escapeHtml(label)}`;
+      preview.innerHTML = `<span class="btn-dots" aria-hidden="true"></span> ${escapeHtml(label)} <small data-button-timer>0:00</small>`;
     } else {
       preview.classList.remove("is-loading");
       preview.removeAttribute("aria-busy");

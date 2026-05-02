@@ -692,6 +692,64 @@ button:active {
   transform: translateY(0);
 }
 
+.btn-dots,
+.plan-spinner {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border: 2px solid rgba(79, 70, 229, 0.18);
+  border-top-color: var(--accent);
+  border-radius: 999px;
+  animation: spin 0.85s linear infinite;
+  vertical-align: -3px;
+}
+
+.is-loading {
+  cursor: wait;
+}
+
+.is-loading small {
+  margin-left: 8px;
+  color: var(--muted);
+  font-weight: 800;
+}
+
+.plan-progress {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  border: 1px solid rgba(79, 70, 229, 0.22);
+  border-radius: var(--radius);
+  background: #eef2ff;
+  padding: 12px 14px;
+  box-shadow: var(--shadow);
+}
+
+.plan-progress p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.plan-progress time {
+  min-width: 46px;
+  border: 1px solid rgba(79, 70, 229, 0.16);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--accent);
+  padding: 4px 8px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  text-align: center;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .table-toolbar {
   display: grid;
   grid-template-columns: minmax(220px, 1fr) minmax(180px, 260px);

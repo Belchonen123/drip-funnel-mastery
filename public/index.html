@@ -295,6 +295,14 @@
                 <button class="secondary" type="button" id="generateFromUrl" title="Generate a campaign from a product or offer page">Generate from URL</button>
                 <button class="secondary" type="button" id="jumpToPlan" title="Scroll to Touch map">Review Touch map</button>
               </div>
+              <div class="plan-progress hidden" id="planProgress" role="status" aria-live="polite">
+                <span class="plan-spinner" aria-hidden="true"></span>
+                <div>
+                  <strong id="planProgressTitle">Generating your multi-step drip funnel</strong>
+                  <p id="planProgressText">Mastery is building the campaign, AI call script, SMS, email follow-ups, and reply paths. This can take a little while.</p>
+                </div>
+                <time id="planProgressTimer">0:00</time>
+              </div>
               <button class="launch launch-wide" type="button" id="launchCampaignTop">
                 <span>Launch live drip</span>
                 <small>Immediate call + SMS + email, then drip</small>
