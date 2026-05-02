@@ -20,7 +20,8 @@ const state = {
   planBusy: false,
   lastAutoFillUsedFallback: false,
   branches: { interested: [], declined: [] },
-  currentActivityVariants: []
+  currentActivityVariants: [],
+  currentLeadDetail: null
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -300,6 +301,22 @@ function relativeDate(value) {
     }
   }
   return compactDate(value);
+}
+
+function formatDuration(ms) {
+  const totalSeconds = Math.max(0, Math.round(Number(ms || 0) / 1000));
+  if (!totalSeconds) return "";
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = String(totalSeconds % 60).padStart(2, "0");
+  return `${minutes}:${seconds}`;
+}
+
+function callSentimentClass(value) {
+  const text = String(value || "").toLowerCase();
+  if (text.includes("positive") || text.includes("success")) return "chip-green";
+  if (text.includes("negative") || text.includes("fail")) return "chip-red";
+  if (text.includes("voicemail")) return "chip-amber";
+  return "";
 }
 
 function chipClass(value) {
@@ -1019,6 +1036,7 @@ function renderCampaignControls() {
   const campaigns = (state.crmDb.campaigns || []).slice(0, 8);
   const campaignCard = (campaign) => {
     const status = String(campaign.status || "draft");
+    const autoPaused = status === "paused" && campaign.pauseReason === "auto";
     const actionButton = status === "paused"
       ? `<button class="secondary mini success-soft" type="button" data-campaign-action="resume" data-campaign-id="${escapeHtml(campaign.id)}">Resume campaign</button>`
       : status === "running"
@@ -1029,6 +1047,7 @@ function renderCampaignControls() {
       <div>
         <strong>${escapeHtml(campaign.name || "Campaign")}</strong>
         <p>${escapeHtml(status)}${campaign.retellAgentId ? ` / agent ${escapeHtml(campaign.retellAgentId)}` : ""}</p>
+        ${autoPaused ? `<div class="metric-row"><span class="chip chip-amber">Auto-paused</span>${Array.isArray(campaign.pauseAlarms) && campaign.pauseAlarms.length ? `<span class="chip">${escapeHtml(campaign.pauseAlarms[0])}</span>` : ""}</div>` : ""}
       </div>
       <div class="toolbar">
         ${actionButton}
@@ -1298,6 +1317,60 @@ function renderThreadFacts(facts = {}, lead = {}) {
   `;
 }
 
+function renderCallCard(entry) {
+  const duration = formatDuration(entry.callDurationMs);
+  const isFailed = String(entry.type || "").startsWith("failed") || ["failed", "not_connected", "blocked"].includes(String(entry.status || ""));
+  const chips = [
+    duration ? `<span class="chip">${escapeHtml(duration)}</span>` : "",
+    entry.userSentiment ? `<span class="chip ${callSentimentClass(entry.userSentiment)}">${escapeHtml(entry.userSentiment)}</span>` : "",
+    entry.inVoicemail ? `<span class="chip chip-amber">Voicemail</span>` : "",
+    entry.callSuccessful === true ? `<span class="chip chip-green">Successful</span>` : "",
+    entry.callSuccessful === false || isFailed ? `<span class="chip chip-red">Needs review</span>` : ""
+  ].filter(Boolean).join("");
+  const transcriptTurns = Array.isArray(entry.transcriptTurns) ? entry.transcriptTurns : [];
+  const transcript = transcriptTurns.length
+    ? transcriptTurns.map((turn) => `<p><strong>${escapeHtml(titleCase(turn.role || "speaker"))}:</strong> ${escapeHtml(turn.text || "")}</p>`).join("")
+    : entry.transcript ? `<pre>${escapeHtml(entry.transcript)}</pre>` : "";
+  if (isFailed && !entry.recordingUrl) {
+    return `
+      <div class="call-card call-card-failed">
+        <div class="call-card-head">
+          <strong>⚠ ${escapeHtml(entry.title || "Call did not connect")}</strong>
+          <div class="metric-row">${chips}</div>
+        </div>
+        <p>${escapeHtml(entry.disconnectionReason || entry.detail || "Call failed before a recording was available.")}</p>
+      </div>
+    `;
+  }
+  return `
+    <div class="call-card ${entry.inVoicemail ? "call-card-voicemail" : ""}">
+      <div class="call-card-head">
+        <strong>${entry.inVoicemail ? "📭 Voicemail dropped" : "📞 Outbound call"}</strong>
+        <div class="metric-row">${chips}</div>
+      </div>
+      ${entry.recordingUrl && !entry.inVoicemail ? `<audio controls preload="none" src="${escapeHtml(entry.recordingUrl)}"></audio>` : ""}
+      ${entry.callSummary ? `<p><strong>AI summary:</strong> ${escapeHtml(entry.callSummary)}</p>` : ""}
+      ${entry.disconnectionReason ? `<p class="activity-meta">Disconnected: ${escapeHtml(entry.disconnectionReason)}</p>` : ""}
+      ${entry.callLogUrl ? `<a class="text-button call-log-link" href="${escapeHtml(entry.callLogUrl)}" target="_blank" rel="noopener">Open Retell log</a>` : ""}
+      ${transcript ? `<details class="transcript-panel"><summary>Show transcript${transcriptTurns.length ? ` (${escapeHtml(transcriptTurns.length)} turns)` : ""}</summary>${transcript}</details>` : ""}
+    </div>
+  `;
+}
+
+function renderThreadBody(entry) {
+  if (entry.channel === "call") return renderCallCard(entry);
+  if (String(entry.type || "").startsWith("failed")) {
+    return `<p class="thread-failed">${lineBreaks(entry.body || entry.detail || entry.status || "")}</p>`;
+  }
+  if (entry.type === "enrichment" || entry.type === "ai_decision" || entry.type === "paused" || entry.type === "callback_scheduled") {
+    return `<p>${lineBreaks(entry.detail || entry.body || entry.status || "")}</p>`;
+  }
+  return `
+    ${entry.subject ? `<p class="thread-subject">${escapeHtml(entry.subject)}</p>` : ""}
+    <p>${lineBreaks(entry.body || entry.detail || entry.status || "")}</p>
+  `;
+}
+
 function renderLeadThread(thread = []) {
   const root = $("#leadThreadPanel");
   if (!root) return;
@@ -1314,8 +1387,7 @@ function renderLeadThread(thread = []) {
             <strong>${escapeHtml(entry.title || titleCase(entry.type || entry.status || "Thread entry"))}</strong>
             <small>${escapeHtml(compactDate(entry.dueAt || entry.at))}</small>
           </div>
-          ${entry.subject ? `<p class="thread-subject">${escapeHtml(entry.subject)}</p>` : ""}
-          <p>${lineBreaks(entry.body || entry.detail || entry.status || "")}</p>
+          ${renderThreadBody(entry)}
           <div class="metric-row">
             <span class="chip">${escapeHtml(titleCase(entry.type || entry.status || ""))}</span>
             ${entry.campaignName ? `<span class="chip">${escapeHtml(entry.campaignName)}</span>` : ""}
@@ -1373,6 +1445,7 @@ async function openLeadEditor(leadId) {
   const lead = detail.lead || {};
   const facts = detail.facts || {};
   const thread = Array.isArray(detail.thread) ? detail.thread : [];
+  state.currentLeadDetail = lead;
   $("#leadEditorId").value = lead.id;
   $("#leadEditorName").value = lead.name || "";
   $("#leadEditorCompany").value = lead.company || "";
@@ -2030,7 +2103,7 @@ function connectLiveUpdates() {
       refreshCrm({ skipAuthPrompt: true }).catch(() => {});
     }, 400);
   };
-  for (const eventName of ["reply.received", "callback.scheduled", "campaign.launched", "campaign.paused", "campaign.resumed", "campaign.agent_updated", "queue.tick", "leads.imported"]) {
+  for (const eventName of ["reply.received", "callback.scheduled", "campaign.launched", "campaign.paused", "campaign.resumed", "campaign.auto_paused", "campaign.agent_updated", "queue.tick", "leads.imported"]) {
     _sseSource.addEventListener(eventName, (event) => {
       try {
         const payload = JSON.parse(event.data);
@@ -2040,6 +2113,8 @@ function connectLiveUpdates() {
           else if (intent === "opt_out") toast("Lead opted out", "info");
         } else if (eventName === "callback.scheduled") {
           toast("Lead-requested callback scheduled", "success");
+        } else if (eventName === "campaign.auto_paused") {
+          toast("Campaign auto-paused for review", "info");
         }
       } catch { /* ignore */ }
       scheduleRefresh();
@@ -2123,6 +2198,42 @@ $("#manualOptOut").addEventListener("click", async () => {
   }
 });
 $("#scoreLeadAi").addEventListener("click", (event) => scoreLeadWithAi($("#leadEditorId").value, event.currentTarget));
+$("#callLeadNow").addEventListener("click", async (event) => {
+  const lead = state.currentLeadDetail || {};
+  if (!lead.id) return;
+  if (!lead.phone) {
+    notify("This lead needs a phone number before starting an AI call.", { type: "error" });
+    return;
+  }
+  const confirmed = await confirmAction(`Start a live AI call to ${lead.name || lead.phone} now?`, { title: "Call lead now?", confirmLabel: "Start call", danger: true });
+  if (!confirmed) return;
+  const button = event.currentTarget;
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = "Calling";
+  try {
+    await api("/api/calls/start", {
+      method: "POST",
+      body: JSON.stringify({
+        name: lead.name,
+        company: lead.company,
+        phone: lead.phone,
+        email: lead.email,
+        goal: lead.nextAction || "Start a helpful outbound AI discovery call.",
+        script: lead.notes || "",
+        retellAgentId: $("#retellAgent")?.value || ""
+      })
+    });
+    await refreshCrm({ skipAuthPrompt: true });
+    await openLeadEditor(lead.id);
+    toast("AI call started for this lead.", "success");
+  } catch (error) {
+    notify(error.message, { type: "error" });
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+});
 $("#rewriteActivityTop").addEventListener("click", () => rewriteCurrentActivity($("#rewriteActivityTop")));
 $("#addActivityVariant").addEventListener("click", () => {
   state.currentActivityVariants.push({

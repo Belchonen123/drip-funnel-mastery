@@ -1313,7 +1313,7 @@ async function startSingleCall(payload) {
 
   const result = await startAiCall({ campaign, lead, step }, payload.retellAgentId);
   const existingIndex = db.leads.findIndex((item) => item.phone && item.phone === lead.phone);
-  const mergedLead = existingIndex >= 0 ? { ...db.leads[existingIndex], ...lead } : lead;
+  const mergedLead = existingIndex >= 0 ? { ...db.leads[existingIndex], ...lead, id: db.leads[existingIndex].id } : lead;
   mergedLead.stage = result.status === "started" ? "Called" : "Call blocked";
   mergedLead.lastTouch = new Date().toISOString();
   mergedLead.nextAction = result.status === "started" ? "Review call outcome" : "Fix call provider setup";
