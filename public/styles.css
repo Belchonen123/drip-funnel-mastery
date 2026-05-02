@@ -1395,9 +1395,20 @@ button:active {
   border-radius: var(--radius);
   background: #f8fafc;
   padding: 12px;
+  max-height: min(430px, 48vh);
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .lead-thread-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: -12px -12px 0;
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(248, 250, 252, 0.96);
+  backdrop-filter: blur(4px);
   color: var(--muted);
   font-size: 0.85rem;
 }
@@ -1419,11 +1430,11 @@ button:active {
 }
 
 .thread-bubble {
-  width: min(620px, 86%);
+  width: min(560px, 86%);
   border: 1px solid var(--line);
   border-radius: 14px;
   background: #fff;
-  padding: 12px;
+  padding: 10px 12px;
   box-shadow: var(--shadow-xs);
 }
 
@@ -1894,5 +1905,13 @@ button:active {
 
   .kanban-board {
     grid-template-columns: minmax(260px, 1fr);
+  }
+
+  .lead-thread {
+    max-height: 360px;
+  }
+
+  .thread-bubble {
+    width: 100%;
   }
 }
