@@ -103,6 +103,11 @@ async function safeJson(response) {
   try { return JSON.parse(text); } catch { return { raw: text }; }
 }
 
+/**
+ * @param {string} url
+ * @param {{ method?: string, headers?: Record<string, string>, body?: any, timeoutMs?: number }} [options]
+ * @returns {Promise<{ ok: boolean, statusCode: number, json: any }>}
+ */
 async function httpJson(url, { method = "POST", headers = {}, body, timeoutMs = HTTP_TIMEOUT_MS } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
