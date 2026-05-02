@@ -52,6 +52,15 @@ const PLAN_PROGRESS_STEPS = [
   "Rendering the Touch map, recommendations, branch editor, and CRM-ready campaign summary."
 ];
 
+const KANBAN_GROUPS = [
+  { label: "Queued", stage: "Queued" },
+  { label: "In sequence", stage: "In sequence" },
+  { label: "Replied", stage: "Replied" },
+  { label: "Hot", stage: "Hot lead" },
+  { label: "Engaged", stage: "Engaged" },
+  { label: "Opted out", stage: "Opted out" }
+];
+
 function formatElapsed(ms) {
   const seconds = Math.max(0, Math.floor(Number(ms || 0) / 1000));
   const minutes = Math.floor(seconds / 60);
@@ -1642,24 +1651,111 @@ function renderRecentActivity(activities) {
   bindActivityClicks();
 }
 
+function kanbanGroupForLead(lead = {}) {
+  if (lead.optedOut || /opted out|suppressed/i.test(lead.stage || "")) return "Opted out";
+  if (/hot/i.test(lead.stage || "") || lead.aiStage === "hot" || lead.aiStage === "ready" || Number(lead.score || 0) >= 70) return "Hot";
+  if (/engaged|qualified|won/i.test(lead.stage || "")) return "Engaged";
+  if (/replied/i.test(lead.stage || "") || lead.replySentiment || lead.replyChannel) return "Replied";
+  if (/sequence|call|called/i.test(lead.stage || "")) return "In sequence";
+  return "Queued";
+}
+
+function kanbanUpdatePayload(lead, stage) {
+  return {
+    name: lead.name || "",
+    company: lead.company || "",
+    email: lead.email || "",
+    phone: lead.phone || "",
+    stage,
+    score: Number(lead.score || 0),
+    source: lead.source || "",
+    owner: lead.owner || "",
+    tags: Array.isArray(lead.tags) ? lead.tags : [],
+    nextAction: lead.nextAction || "",
+    notes: lead.notes || ""
+  };
+}
+
+async function moveLeadToKanbanStage(leadId, stage) {
+  const lead = (state.crmDb.leads || []).find((item) => item.id === leadId);
+  if (!lead) return;
+  const fromGroup = kanbanGroupForLead(lead);
+  const targetGroup = KANBAN_GROUPS.find((group) => group.stage === stage)?.label || stage;
+  if (fromGroup === targetGroup) return;
+  if (lead.optedOut && stage !== "Opted out") {
+    notify("This lead is opted out. Keep it suppressed unless you manually restore consent outside the board.", { title: "Lead is suppressed", type: "error" });
+    return;
+  }
+  if (stage === "Opted out") {
+    const confirmed = await confirmAction("Move this lead to Opted out and suppress queued SMS, email, and AI-call touches?", { title: "Opt out lead?", confirmLabel: "Opt out", danger: true });
+    if (!confirmed) return;
+    const result = await api(`/api/leads/${encodeURIComponent(leadId)}/optout`, { method: "POST", timeoutMs: 90000 });
+    await refreshCrm({ skipAuthPrompt: true });
+    toast(`Lead opted out. Suppressed ${result.pausedCount || 0} queued touches.`, "success");
+    return;
+  }
+  await api(`/api/leads/${encodeURIComponent(leadId)}`, {
+    method: "PUT",
+    body: JSON.stringify(kanbanUpdatePayload(lead, stage)),
+    skipAuthPrompt: true
+  });
+  await refreshCrm({ skipAuthPrompt: true });
+  toast(`Moved ${lead.name || "lead"} to ${targetGroup}.`, "success");
+}
+
+function bindKanbanDrag() {
+  const root = $("#pipelineBoard");
+  if (!root) return;
+  root.querySelectorAll(".kanban-card").forEach((card) => {
+    card.addEventListener("dragstart", (event) => {
+      state.kanbanDragLeadId = card.dataset.leadId;
+      state.kanbanDragging = true;
+      card.classList.add("is-dragging");
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", card.dataset.leadId);
+    });
+    card.addEventListener("dragend", () => {
+      card.classList.remove("is-dragging");
+      root.querySelectorAll(".kanban-column").forEach((column) => column.classList.remove("is-drop-target"));
+      window.setTimeout(() => {
+        state.kanbanDragging = false;
+        state.kanbanDragLeadId = "";
+      }, 0);
+    });
+  });
+  root.querySelectorAll(".kanban-column").forEach((column) => {
+    column.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      column.classList.add("is-drop-target");
+    });
+    column.addEventListener("dragleave", (event) => {
+      if (!column.contains(event.relatedTarget)) column.classList.remove("is-drop-target");
+    });
+    column.addEventListener("drop", async (event) => {
+      event.preventDefault();
+      column.classList.remove("is-drop-target");
+      const leadId = event.dataTransfer.getData("text/plain") || state.kanbanDragLeadId;
+      if (!leadId) return;
+      try {
+        await moveLeadToKanbanStage(leadId, column.dataset.kanbanStage);
+      } catch (error) {
+        notify(error.message, { title: "Move failed", type: "error" });
+      }
+    });
+  });
+}
+
 function renderKanban(leads) {
   const root = $("#pipelineBoard");
   if (!root) return;
-  const groups = [
-    { label: "Queued", match: (lead) => /new|queued/i.test(lead.stage || "") },
-    { label: "In sequence", match: (lead) => /sequence|call/i.test(lead.stage || "") },
-    { label: "Replied", match: (lead) => Boolean(lead.replySentiment || lead.replyChannel) },
-    { label: "Hot", match: (lead) => lead.aiStage === "hot" || lead.aiStage === "ready" || Number(lead.score || 0) >= 70 },
-    { label: "Engaged", match: (lead) => /engaged|qualified|won/i.test(lead.stage || "") },
-    { label: "Opted out", match: (lead) => Boolean(lead.optedOut) }
-  ];
-  root.innerHTML = groups.map((group) => {
-    const items = leads.filter(group.match).slice(0, 25);
+  root.innerHTML = KANBAN_GROUPS.map((group) => {
+    const items = leads.filter((lead) => kanbanGroupForLead(lead) === group.label).slice(0, 25);
     return `
-      <section class="kanban-column">
+      <section class="kanban-column" data-kanban-stage="${escapeHtml(group.stage)}">
         <header><h3>${escapeHtml(group.label)}</h3><span class="chip">${items.length}</span></header>
         ${items.map((lead) => `
-          <article class="kanban-card" data-lead-id="${escapeHtml(lead.id)}" tabindex="0">
+          <article class="kanban-card" data-lead-id="${escapeHtml(lead.id)}" draggable="true" tabindex="0" title="Drag to another status column">
             <strong>${escapeHtml(lead.name || "Unnamed lead")}</strong>
             <p>${escapeHtml(lead.company || lead.email || "No company")}</p>
             <div class="metric-row"><span class="score-cell">${escapeHtml(lead.score || 0)}</span>${aiChips(lead)}</div>
@@ -1669,6 +1765,7 @@ function renderKanban(leads) {
       </section>
     `;
   }).join("");
+  bindKanbanDrag();
   bindLeadClicks();
 }
 
@@ -1867,6 +1964,7 @@ function renderCrmDashboard(db) {
 function bindLeadClicks() {
   document.querySelectorAll("[data-lead-id]").forEach((item) => {
     item.addEventListener("click", (event) => {
+      if (state.kanbanDragging) return;
       if (event.target.closest("button,input,select,a")) return;
       openLeadEditor(item.dataset.leadId);
     });
