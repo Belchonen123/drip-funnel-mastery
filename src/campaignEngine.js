@@ -348,6 +348,7 @@ function emailSubjectFor(title, coreOffer) {
   const label = String(title || "").toLowerCase();
   if (label.includes("close")) return "Should I close the loop?";
   if (label.includes("value")) return `A useful angle on ${coreOffer}`;
+  if (label.includes("follow")) return `How this connects to ${coreOffer}`;
   if (label.includes("reactivation")) return "Still worth a conversation?";
   if (label.includes("final")) return `Last note on ${coreOffer}`;
   return `The short version on ${coreOffer}`;
@@ -368,7 +369,7 @@ function emailBodyFor(title, { coreOffer, targetAudience, goal, prompt }) {
   if (label.includes("final")) {
     return `Hi {{lead.name}},\n\nLast note from me on this. I reached out because ${prompt}, but I only want to continue if it is actually useful for {{lead.company}}.\n\nReply if you want the next step; otherwise I will close the loop here.\n\n${unsubscribe}`;
   }
-  return `Hi {{lead.name}},\n\nQuick recap in case my call or text reached you at a bad time: ${coreOffer} is meant to help ${targetAudience} ${goal}.\n\nIf this is relevant for {{lead.company}}, reply with the best next step and I will send the useful details.\n\n${unsubscribe}`;
+  return `Hi {{lead.name}},\n\nQuick recap in case my call or text reached you at a bad time: I reached out because ${prompt}.\n\nFor ${targetAudience}, ${coreOffer} is the next practical step to see whether this can help {{lead.company}} ${goal}. If the timing is right, reply with the best next step and I will send the most useful details.\n\n${unsubscribe}`;
 }
 
 function buildCampaignFast(description, audience, offer, desiredSteps = 12) {
@@ -436,7 +437,7 @@ function buildCampaignFast(description, audience, offer, desiredSteps = 12) {
     goal,
     tone,
     summary: `A coordinated drip for ${targetAudience} using call, SMS, and email to ${goal}.`,
-    generatedBy: "template",
+    generatedBy: "planner",
     steps
   };
 }

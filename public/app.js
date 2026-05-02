@@ -28,7 +28,8 @@ const state = {
   branches: { interested: [], declined: [] },
   currentActivityVariants: [],
   currentLeadDetail: null,
-  latestSettings: null
+  latestSettings: null,
+  latestProviderStatus: null
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -212,8 +213,8 @@ function campaignEmailFallback(step, index) {
     },
     {
       test: /recap|day 2|follow-up/,
-      subject: `The short version on ${offer}`,
-      body: `Hi {{lead.name}},\n\nQuick recap in case my call or text reached you at a bad time: ${offer} is meant to help ${audience} move from cold interest into a real conversation without adding another tool or workflow.\n\nIf this is relevant for {{lead.company}}, reply with the best next step and I will send the useful details.\n\n${unsubscribe}`
+      subject: `How this connects to ${offer}`,
+      body: `Hi {{lead.name}},\n\nQuick recap in case my call or text reached you at a bad time: I reached out because ${direction}.\n\nFor ${audience}, ${offer} is the next practical step to see whether this can help {{lead.company}}. If the timing is right, reply with the best next step and I will send the most useful details.\n\n${unsubscribe}`
     },
     {
       test: /close|loop|day 4/,
@@ -222,8 +223,8 @@ function campaignEmailFallback(step, index) {
     },
     {
       test: /value|day 8/,
-      subject: `A useful angle before I close this out`,
-      body: `Hi {{lead.name}},\n\nOne useful way to look at this: ${offer} is not just another follow-up. It gives ${audience} a cleaner way to decide whether the opportunity is worth a live conversation.\n\nIf you want, reply with one question and I will answer directly.\n\n${unsubscribe}`
+      subject: `A useful angle on ${offer}`,
+      body: `Hi {{lead.name}},\n\nOne useful way to look at this: ${direction}.\n\nThat is why I am pointing ${audience} toward ${offer} instead of sending a generic follow-up. If this matters for {{lead.company}}, reply with one question and I will answer directly.\n\n${unsubscribe}`
     },
     {
       test: /reactivation|day 15/,
@@ -543,9 +544,15 @@ function aiChips(lead) {
 }
 
 function renderStatus(status) {
+  state.latestProviderStatus = status || {};
   $("#providerStatus").innerHTML = Object.entries(status).map(([key, value]) => (
     `<span class="status-pill ${value.ready ? "live" : "blocked"}"><strong>${escapeHtml(key)}</strong><small>${escapeHtml(value.status)}</small></span>`
   )).join("");
+}
+
+function aiProviderReady() {
+  const status = state.latestProviderStatus || (state.latestSettings && state.latestSettings.status) || {};
+  return Boolean(status.ai && status.ai.ready);
 }
 
 const INTEGRATIONS = [
@@ -2648,13 +2655,14 @@ async function generatePromptPlan(button) {
     toast("Plan generation is already running...", "info");
     return state.planGenerationPromise;
   }
-  setPlanBusy(true, "Generating plan");
+  const useAiPlanner = aiProviderReady();
+  setPlanBusy(true, useAiPlanner ? "Generating AI plan" : "Generating plan");
   state.planGenerationPromise = (async () => {
     try {
-      toast("Generating plan...", "info");
+      toast(useAiPlanner ? "Generating with AI planner..." : "Generating plan...", "info");
       const result = await api("/api/campaigns/preview", {
         method: "POST",
-        body: JSON.stringify(brief)
+        body: JSON.stringify({ ...brief, mode: useAiPlanner ? "ai" : "fast" })
       });
       renderStatus(result.status);
       renderCampaign(result.campaign);
