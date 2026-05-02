@@ -77,6 +77,12 @@ async function aiExtract(text, { lead, history } = {}) {
     "Allowed scalar keys (string): email, phone, company, title, timezone, bestTime, decisionTimeline, budget, location.",
     "Allowed list keys (array of short strings): objections, competitors, mentionedTopics.",
     "Allowed: a `summary` string (one short sentence).",
+    "Allowed: `requestedCallback` object with EXACTLY these keys when (and only when) the lead asks to be called back at a specific time:",
+    "  { \"whenIso\": ISO 8601 datetime in UTC, \"source\": short quote of what they wrote }",
+    `Today is ${new Date().toISOString().slice(0, 10)} (UTC). When the lead says "Tuesday at 3pm ET" you must convert that to a concrete UTC ISO datetime in the future.`,
+    "Use the lead's stated timezone when given; otherwise assume the lead is in America/New_York.",
+    "Do NOT include requestedCallback for vague preferences like \"afternoons work better\" - that goes in bestTime instead.",
+    "Only include requestedCallback when the lead explicitly asks for a callback at a specific date/time.",
     "",
     "Definitions:",
     "  bestTime         - when the lead said is best to reach them (\"weekday afternoons\", \"Tue 3pm ET\")",
@@ -125,7 +131,15 @@ async function aiExtract(text, { lead, history } = {}) {
       if (cleaned.length) lists[k] = cleaned;
     }
   }
-  return { fields, lists, summary: typeof parsed.summary === "string" ? parsed.summary.slice(0, 280) : "" };
+  const out = { fields, lists, summary: typeof parsed.summary === "string" ? parsed.summary.slice(0, 280) : "" };
+  if (parsed.requestedCallback && typeof parsed.requestedCallback === "object") {
+    const w = String(parsed.requestedCallback.whenIso || "").trim();
+    const s = String(parsed.requestedCallback.source || "").trim().slice(0, 200);
+    if (w && !Number.isNaN(new Date(w).getTime())) {
+      out.requestedCallback = { whenIso: w, source: s };
+    }
+  }
+  return out;
 }
 
 /**
@@ -142,7 +156,9 @@ async function extract(text, ctx = {}) {
     lists[k] = [...(lists[k] || []), ...r.lists[k]];
   }
   const summary = [r.summary, a.summary].filter(Boolean).join(" | ");
-  return { fields, lists, summary };
+  const result = { fields, lists, summary };
+  if (a.requestedCallback) result.requestedCallback = a.requestedCallback;
+  return result;
 }
 
 function dedupeAppend(existing, incoming) {
