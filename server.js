@@ -17,6 +17,8 @@ const { enqueueBranch, findCampaignForLead } = require("./src/branching");
 const sse = require("./src/events");
 const aiResponder = require("./src/aiResponder");
 const enrichment = require("./src/enrichment");
+const aiScoring = require("./src/aiScoring");
+const { recommend } = require("./src/recommendations");
 
 const PORT = Number(process.env.PORT || 4177);
 const ROOT = __dirname;
@@ -597,6 +599,12 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
 
   // Re-score the lead from updated activity log.
   if (lead) lead.score = computeLeadScore(lead, db.activities);
+
+  // Optional AI qualitative scoring (stage + intent labels).
+  if (lead && aiScoring.isEnabled()) {
+    try { await aiScoring.applyAiScore(lead, db.activities); }
+    catch (error) { console.error("ai scoring failed", error.message); }
+  }
 
   // Real-time push for any connected UIs.
   sse.broadcast("reply.received", {
@@ -1464,6 +1472,26 @@ async function handleApi(req, res, url) {
     rescoreAll(db);
     await writeDbAndSync(db);
     return json(res, 200, { ok: true, leads: db.leads.length });
+  }
+  if (req.method === "POST" && url.pathname === "/api/leads/ai-score-all") {
+    const db = await readDb();
+    const result = await aiScoring.rescoreAllAi(db);
+    await writeDbAndSync(db);
+    return json(res, 200, result);
+  }
+  if (req.method === "POST" && url.pathname.match(/^\/api\/leads\/[^/]+\/ai-score$/)) {
+    const leadId = decodeURIComponent(url.pathname.split("/")[3]);
+    const db = await readDb();
+    const lead = db.leads.find((l) => l.id === leadId);
+    if (!lead) return json(res, 404, { error: "Lead not found" });
+    const result = await aiScoring.applyAiScore(lead, db.activities);
+    await writeDbAndSync(db);
+    return json(res, 200, { ok: Boolean(result), result });
+  }
+  if (req.method === "GET" && url.pathname.match(/^\/api\/campaigns\/[^/]+\/recommendations$/)) {
+    const campaignId = decodeURIComponent(url.pathname.split("/")[3]);
+    const db = await readDb();
+    return json(res, 200, await recommend(db, campaignId));
   }
   if (req.method === "POST" && url.pathname.match(/^\/api\/leads\/[^/]+\/optout$/)) {
     const leadId = decodeURIComponent(url.pathname.split("/")[3]);
