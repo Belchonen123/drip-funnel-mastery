@@ -52,4 +52,26 @@ describe("validate / schemas.leadUpdate", () => {
     expect(() => validate(schemas.leadUpdate, { score: -1 })).toThrow();
     expect(validate(schemas.leadUpdate, { score: 75 }).score).toBe(75);
   });
+
+  it("rejects garbage emails", () => {
+    expect(() => validate(schemas.leadUpdate, { email: "lol" })).toThrow(/email/);
+    expect(() => validate(schemas.leadUpdate, { email: "no-at-sign.com" })).toThrow();
+    expect(validate(schemas.leadUpdate, { email: "ada@example.com" }).email).toBe("ada@example.com");
+    expect(validate(schemas.leadUpdate, {}).email).toBe(""); // empty/optional ok
+  });
+
+  it("rejects garbage phones", () => {
+    expect(() => validate(schemas.leadUpdate, { phone: "n/a" })).toThrow(/phone/);
+    expect(() => validate(schemas.leadUpdate, { phone: "123" })).toThrow();
+    expect(validate(schemas.leadUpdate, { phone: "+1 (555) 123-4567" }).phone).toBe("+1 (555) 123-4567");
+    expect(validate(schemas.leadUpdate, { phone: "5551234567" }).phone).toBe("5551234567");
+  });
+});
+
+describe("validate / schemas.callStart phone", () => {
+  it("requires a valid phone shape", () => {
+    expect(() => validate(schemas.callStart, { phone: "" })).toThrow(/phone is required/);
+    expect(() => validate(schemas.callStart, { phone: "n/a" })).toThrow(/phone number/);
+    expect(validate(schemas.callStart, { phone: "+15551234567" }).phone).toBe("+15551234567");
+  });
 });

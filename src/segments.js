@@ -8,7 +8,7 @@
 const { matchLead } = require("./leadSearch");
 
 function genId(prefix) {
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  return `${prefix}_${require("node:crypto").randomUUID().replace(/-/g, "")}`;
 }
 
 function ensureSegments(db) {

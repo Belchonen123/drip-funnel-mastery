@@ -16,7 +16,7 @@ const MAX_FUTURE_DAYS = 60;
 const MIN_FUTURE_MINUTES = 1;
 
 function genId(prefix) {
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  return `${prefix}_${require("node:crypto").randomUUID().replace(/-/g, "")}`;
 }
 
 function parseIsoSafe(s) {
