@@ -1020,6 +1020,8 @@ async function processQueuedActivities(db = null) {
       activity.providerId = result.id || activity.providerId || null;
       activity.detail = result.detail;
     }
+    if (result.agentId !== undefined) activity.agentUsed = result.agentId;
+    if (result.agentSource !== undefined) activity.agentSource = result.agentSource;
     lead.lastTouch = activity.lastAttemptAt;
     lead.stage = result.status === "started" || result.status === "sent" ? "In sequence" : lead.stage;
     processed += 1;
@@ -1213,6 +1215,8 @@ async function orchestrateCampaign(payload) {
         activity.detail = result.detail;
         activity.attempts = 1;
         activity.lastAttemptAt = new Date().toISOString();
+        if (result.agentId !== undefined) activity.agentUsed = result.agentId;
+        if (result.agentSource !== undefined) activity.agentSource = result.agentSource;
         if (result.status === "started" || result.status === "sent") mergedLead.stage = "In sequence";
       }
       activities.push(activity);
@@ -1698,6 +1702,29 @@ async function handleApi(req, res, url) {
     const at = url.searchParams.get("at") || new Date().toISOString();
     const adjusted = adjustForSchedule(at, { schedule: { timezone: tz, quietHoursStart: start, quietHoursEnd: end } });
     return json(res, 200, { input: at, adjusted, schedule: resolveSchedule({ schedule: { timezone: tz, quietHoursStart: start, quietHoursEnd: end } }) });
+  }
+  if (req.method === "GET" && url.pathname === "/api/calls/agent-resolution") {
+    // Diagnostic: shows which agent would be used for a given campaign id.
+    // Pass ?campaignId=cmp_xxx (optional) to test a specific campaign.
+    const campaignId = url.searchParams.get("campaignId") || "";
+    const db = await readDb();
+    const campaign = campaignId ? (db.campaigns || []).find((c) => c.id === campaignId) : null;
+    const campaignAgent = campaign && campaign.retellAgentId ? String(campaign.retellAgentId).trim() : "";
+    const envAgent = String(process.env.RETELL_AGENT_ID || "").trim();
+    const wouldUse = campaignAgent || envAgent || null;
+    const source = campaignAgent ? "campaign" : (envAgent ? "env" : "phone-number-default");
+    return json(res, 200, {
+      campaignId: campaignId || null,
+      campaignAgent: campaignAgent || null,
+      envAgent: envAgent || null,
+      wouldUse,
+      source,
+      note: source === "phone-number-default"
+        ? "No campaign-level agent set AND no RETELL_AGENT_ID env. Retell will use whichever agent is configured as the FROM number's outbound default in the dashboard."
+        : source === "env"
+        ? "Will use the env-default agent. To use a per-campaign agent, set campaign.retellAgentId at launch (or PATCH /api/campaigns/:id/agent)."
+        : "Will use the campaign's per-launch agent override."
+    });
   }
   if (req.method === "GET" && url.pathname === "/api/ai-responder/status") {
     return json(res, 200, aiResponder.status());
