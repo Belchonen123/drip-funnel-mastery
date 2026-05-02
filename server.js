@@ -28,6 +28,9 @@ const { buildThread } = require("./src/leadThread");
 const { scheduleCallbackFromExtraction } = require("./src/callbackScheduler");
 const sendTimeOptimizer = require("./src/sendTimeOptimizer");
 const autoPause = require("./src/autoPause");
+const { generateFromUrl } = require("./src/urlCampaignGenerator");
+const leadDedupe = require("./src/leadDedupe");
+const replyAttribution = require("./src/replyAttribution");
 
 const PORT = Number(process.env.PORT || 4177);
 const ROOT = __dirname;
@@ -467,7 +470,7 @@ function parseFormBody(text) {
   return out;
 }
 
-async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumber, useAi = true, inboundSubject = "" }) {
+async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumber, useAi = true, inboundSubject = "", replyToActivityId = null }) {
   const campaign = lead && lead.id
     ? db.campaigns.find((c) => db.activities.some((a) => a.leadId === lead.id && a.campaignId === c.id))
     : null;
@@ -529,7 +532,8 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
     status: "received",
     provider: channel === "sms" ? (providerId && providerId.startsWith("SM") ? "twilio" : "telnyx") : "retell",
     providerId: providerId || null,
-    detail: `Classified as ${classification.intent} (${classification.confidence}). ${classification.reason}.${pausedCount ? ` Paused ${pausedCount} queued activities.` : ""}${fromNumber ? ` From: ${fromNumber}.` : ""}`,
+    replyToActivityId: replyToActivityId || null,
+    detail: `Classified as ${classification.intent} (${classification.confidence}). ${classification.reason}.${pausedCount ? ` Paused ${pausedCount} queued activities.` : ""}${replyToActivityId ? ` Attributed to ${replyToActivityId}.` : ""}${fromNumber ? ` From: ${fromNumber}.` : ""}`,
     createdAt: now
   });
 
@@ -1309,19 +1313,27 @@ async function importCsvLeads(csvText) {
 
   let inserted = 0;
   let updated = 0;
+  let fuzzyMerged = 0;
   for (const lead of parsed) {
-    const existingIndex = findLeadIndex(db.leads, lead);
+    // Exact match first (email/phone), then fuzzy on (name, company).
+    let existingIndex = findLeadIndex(db.leads, lead);
+    let matchedFuzzy = false;
+    if (existingIndex < 0) {
+      existingIndex = leadDedupe.findFuzzyMatch(db.leads, lead);
+      if (existingIndex >= 0) matchedFuzzy = true;
+    }
     if (existingIndex >= 0) {
       db.leads[existingIndex] = { ...db.leads[existingIndex], ...lead, updatedAt: new Date().toISOString() };
       updated += 1;
+      if (matchedFuzzy) fuzzyMerged += 1;
     } else {
       db.leads.push({ ...lead, importedAt: new Date().toISOString() });
       inserted += 1;
     }
   }
   await writeDbAndSync(db);
-  sse.broadcast("leads.imported", { imported: parsed.length, inserted, updated, enriched: enrichResult.enriched });
-  return { imported: parsed.length, inserted, updated, enriched: enrichResult.enriched, enrichmentEnabled: enrichResult.enabled, leads: parsed };
+  sse.broadcast("leads.imported", { imported: parsed.length, inserted, updated, fuzzyMerged, enriched: enrichResult.enriched });
+  return { imported: parsed.length, inserted, updated, fuzzyMerged, enriched: enrichResult.enriched, enrichmentEnabled: enrichResult.enabled, leads: parsed };
 }
 
 async function handleApi(req, res, url) {
@@ -1473,6 +1485,15 @@ async function handleApi(req, res, url) {
   }
   if (req.method === "GET" && url.pathname === "/api/retell-phone-numbers") {
     return json(res, 200, await listRetellPhoneNumbers());
+  }
+  if (req.method === "POST" && url.pathname === "/api/campaigns/generate-from-url") {
+    const payload = await body(req);
+    const generated = await generateFromUrl({
+      url: String(payload.url || "").trim(),
+      audienceHint: String(payload.audience || "").trim(),
+      offerHint: String(payload.offer || "").trim()
+    });
+    return json(res, 200, generated);
   }
   if (req.method === "POST" && url.pathname === "/api/campaigns/preview") {
     const payload = validate(schemas.preview, await body(req));
@@ -1636,9 +1657,16 @@ async function handleApi(req, res, url) {
     const leadIndex = db.leads.findIndex((l) => l.email && fromAddress && l.email.toLowerCase() === fromAddress.toLowerCase());
     const lead = leadIndex >= 0 ? db.leads[leadIndex] : null;
     const inboundSubject = String(payload.subject || payload.Subject || "").slice(0, 200);
-    const result = await applyReplyToLead({ db, lead, channel: "email", text: cleanText, providerId: messageId, fromNumber: fromAddress, inboundSubject });
+    // Per-touch reply attribution. SendGrid forwards the original headers as
+    // either a `headers` blob or fields like `In-Reply-To` / `References`.
+    const headersBlob = payload.headers || {
+      "In-Reply-To": payload["In-Reply-To"] || payload.in_reply_to,
+      "References": payload.References || payload.references
+    };
+    const attribution = lead ? replyAttribution.attribute(db, lead.id, headersBlob) : { matchedActivityId: null, ids: [] };
+    const result = await applyReplyToLead({ db, lead, channel: "email", text: cleanText, providerId: messageId, fromNumber: fromAddress, inboundSubject, replyToActivityId: attribution.matchedActivityId });
     await writeDbAndSync(db);
-    return json(res, 200, { ok: true, intent: result.classification.intent, pausedCount: result.pausedCount });
+    return json(res, 200, { ok: true, intent: result.classification.intent, pausedCount: result.pausedCount, attributedToActivity: attribution.matchedActivityId });
   }
   if (req.method === "GET" && url.pathname === "/api/analytics") {
     const db = await readDb();

@@ -58,6 +58,31 @@ describe("deriveWarnings", () => {
   });
 });
 
+describe("perTouchStats with attribution", () => {
+  it("counts replies attributed to the right step", async () => {
+    const { perTouchStats, statsForCampaign } = require("../src/recommendations");
+    const db = {
+      campaigns: [{ id: "c1", name: "T", steps: [
+        { channel: "email", title: "T1", when: "Day 1", delayMinutes: 0,    body: "x" },
+        { channel: "email", title: "T2", when: "Day 3", delayMinutes: 4320, body: "y" }
+      ] }],
+      leads: [{ id: "l1" }],
+      activities: [
+        { id: "out1", campaignId: "c1", leadId: "l1", channel: "email", status: "sent", scheduledFor: "Day 1" },
+        { id: "out2", campaignId: "c1", leadId: "l1", channel: "email", status: "sent", scheduledFor: "Day 3" },
+        { id: "in1",  campaignId: "c1", leadId: "l1", channel: "email", status: "received", replyToActivityId: "out2" }
+      ]
+    };
+    const stats = statsForCampaign(db, "c1");
+    const touches = perTouchStats(stats);
+    expect(touches[0].sent).toBe(1);
+    expect(touches[0].replied).toBe(0);
+    expect(touches[1].sent).toBe(1);
+    expect(touches[1].replied).toBe(1);
+    expect(touches[1].conversionRate).toBe(1);
+  });
+});
+
 describe("recommend - integration", () => {
   let prevKey;
   beforeEach(() => { prevKey = process.env.ANTHROPIC_API_KEY; delete process.env.ANTHROPIC_API_KEY; });
