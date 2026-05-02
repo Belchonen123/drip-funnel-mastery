@@ -5,7 +5,10 @@ const state = {
   planSteps: [],
   planEditMode: false,
   templates: [],
-  leadMode: "bulk"
+  leadMode: "bulk",
+  activityCursor: 0,
+  activityNextCursor: 0,
+  planGenerationPromise: null
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -21,6 +24,16 @@ function escapeHtml(value) {
 
 function lineBreaks(value) {
   return escapeHtml(value).replaceAll("\n", "<br>");
+}
+
+function extractSubjectFromBody(body) {
+  const first = String(body || "").split("\n")[0] || "";
+  const match = first.match(/^Subject:\s*(.+)$/i);
+  return match ? match[1].trim() : "";
+}
+
+function stripSubjectLine(body) {
+  return String(body || "").replace(/^Subject:.*?(\r?\n){1,2}/i, "");
 }
 
 function leadTemplate(lead = {}) {
@@ -182,7 +195,7 @@ function renderCampaign(campaign, activities = []) {
     channel: step.channel,
     title: step.title,
     when: step.when,
-    delayMinutes: Number(step.delayMinutes || 0),
+    delayMinutes: Number.isFinite(Number(step.delayMinutes)) ? Number(step.delayMinutes) : 0,
     subject: step.subject || "",
     body: step.body || "",
     html: step.html || ""
@@ -192,7 +205,9 @@ function renderCampaign(campaign, activities = []) {
   renderTouchMap();
 
   if (activities.length) {
+    // Prepend newest events to the top even when paginating.
     $("#activityFeed").innerHTML = activities.map(activityMarkup).join("") + $("#activityFeed").innerHTML;
+    $("#activityPagingNote").textContent = `Showing ${$("#activityFeed").children.length}+`;
   }
 }
 
@@ -251,6 +266,7 @@ function renderTouchMap() {
 
   $("#touchMap").innerHTML = meta + state.planSteps.map((step, index) => {
     const isEmail = step.channel === "email";
+    const delayValue = Number.isFinite(Number(step.delayMinutes)) ? Number(step.delayMinutes) : 0;
     return `
     <article class="touch" data-step-index="${index}">
       ${badge(step.channel)}
@@ -266,7 +282,7 @@ function renderTouchMap() {
           </label>
           <label>
             Delay (minutes)
-            <input data-field="delayMinutes" type="number" min="0" value="${escapeHtml(step.delayMinutes)}">
+            <input data-field="delayMinutes" type="number" min="0" value="${escapeHtml(delayValue)}">
           </label>
         </div>
         <label>
@@ -327,11 +343,23 @@ function bindTouchMap() {
       const field = input.dataset.field;
       if (input.tagName === "SELECT") {
         input.addEventListener("change", () => {
-          state.planSteps[index][field] = input.value;
-          if (input.value !== "email") {
-            state.planSteps[index].subject = "";
-            state.planSteps[index].html = "";
+          const nextChannel = input.value;
+          const step = state.planSteps[index];
+          step[field] = nextChannel;
+
+          // Keep content coherent when switching channels.
+          if (nextChannel !== "email") {
+            step.subject = "";
+            step.html = "";
+            step.body = stripSubjectLine(step.body);
+          } else {
+            // Switching into email: if subject is empty but body starts with Subject:, extract it.
+            if (!String(step.subject || "").trim()) {
+              const extracted = extractSubjectFromBody(step.body);
+              if (extracted) step.subject = extracted;
+            }
           }
+
           renderTouchMap();
         });
         return;
@@ -397,9 +425,8 @@ async function aiGenerateStep(index, button, instructionOverride = "") {
         offer: brief.offer
       })
     });
+    // Preserve the plan structure (timing/channel); only rewrite the content.
     step.title = result.step.title || step.title;
-    step.delayMinutes = Number(result.step.delayMinutes || step.delayMinutes || 0);
-    step.when = step.delayMinutes === 0 ? "Launch wave - immediately" : step.when;
     step.body = result.step.body || step.body;
     if (step.channel === "email") {
       step.subject = result.step.subject || step.subject;
@@ -414,6 +441,75 @@ async function aiGenerateStep(index, button, instructionOverride = "") {
   }
 }
 
+async function aiFillStepNoPrompt(index, instruction) {
+  const step = state.planSteps[index];
+  if (!step) return;
+  const brief = currentBrief();
+  const result = await api("/api/campaigns/step-generate", {
+    method: "POST",
+    body: JSON.stringify({
+      channel: step.channel,
+      instruction,
+      description: brief.description,
+      audience: brief.audience,
+      offer: brief.offer
+    })
+  });
+  step.title = result.step.title || step.title;
+  step.body = result.step.body || step.body;
+  if (step.channel === "email") {
+    step.subject = result.step.subject || step.subject;
+    step.html = result.step.html || step.html;
+  }
+}
+
+async function autoFillTouchMapFromPlan(sourceStatus, button) {
+  const aiReady = sourceStatus && sourceStatus.ai && sourceStatus.ai.ready;
+  if (!aiReady) return;
+  if (!state.planSteps.length) return;
+
+  const maxSteps = Math.min(18, state.planSteps.length);
+  const original = button ? button.innerHTML : "";
+  if (button) {
+    button.disabled = true;
+    button.classList.add("is-loading");
+    button.setAttribute("aria-busy", "true");
+  }
+  let ok = true;
+  try {
+    toast("Writing touch map copy...", "info");
+    for (let i = 0; i < maxSteps; i += 1) {
+      const step = state.planSteps[i];
+      const channel = step.channel.toUpperCase();
+      const instruction = step.title
+        ? `Write this ${channel} touch for the campaign: ${step.title}. Timing: ${step.when}. Must reference the campaign direction/offer and include a clear CTA. For EMAIL: include subject + complete email-safe HTML with inline styles.`
+        : `Write a strong ${channel} touch for the campaign. Timing: ${step.when}. Must reference the campaign direction/offer and include a clear CTA. For EMAIL: include subject + complete email-safe HTML with inline styles.`;
+      if (button) button.innerHTML = `<span class="btn-dots" aria-hidden="true"></span> Writing ${i + 1}/${maxSteps}`;
+      // Clear existing placeholder copy so we never "fall back" to generic template content.
+      step.body = "";
+      if (step.channel === "email") {
+        step.subject = "";
+        step.html = "";
+      }
+      await aiFillStepNoPrompt(i, instruction);
+      if ((i + 1) % 2 === 0 || i === maxSteps - 1) renderTouchMap();
+    }
+    toast("Touch map filled. Review and launch.", "success");
+  } catch (error) {
+    ok = false;
+    toast(`Auto-fill failed: ${error && error.message ? error.message : "Unknown error"}. You can still use AI fill per-node.`, "error");
+    console.error("Auto-fill failed", error);
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+      button.removeAttribute("aria-busy");
+      button.innerHTML = original;
+    }
+  }
+  return ok;
+}
+
 function activityMarkup(activity) {
   return `
     <article class="activity" data-activity-id="${escapeHtml(activity.id)}" tabindex="0" title="Edit touch">
@@ -425,6 +521,28 @@ function activityMarkup(activity) {
       <span class="activity-status">${escapeHtml(activity.status)}</span>
     </article>
   `;
+}
+
+async function loadActivityPage(reset = false) {
+  const limit = 40;
+  if (reset) {
+    state.activityCursor = 0;
+    state.activityNextCursor = 0;
+    $("#activityFeed").innerHTML = "";
+  }
+  const cursor = reset ? 0 : (state.activityNextCursor || 0);
+  const result = await api(`/api/activities?limit=${limit}&cursor=${cursor}`);
+  const items = Array.isArray(result.items) ? result.items : [];
+  if (items.length) {
+    const html = items.map(activityMarkup).join("");
+    $("#activityFeed").innerHTML = $("#activityFeed").innerHTML + html;
+  }
+  state.activityNextCursor = result.nextCursor === null ? 0 : Number(result.nextCursor || 0);
+  const shown = $("#activityFeed").children.length;
+  const total = Number(result.total || shown);
+  $("#activityPagingNote").textContent = total ? `Showing ${shown} of ${total}` : "";
+  $("#loadMoreActivity").disabled = result.nextCursor === null || !items.length;
+  $("#loadMoreActivity").textContent = result.nextCursor === null ? "End of feed" : "Load more";
 }
 
 function renderCrm(db) {
@@ -550,19 +668,33 @@ async function rewriteCurrentActivity(button) {
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    headers: { "content-type": "application/json" },
-    ...options
-  });
-  const json = await response.json();
-  if (!response.ok) throw new Error(json.error || "Request failed.");
-  return json;
+  const timeoutMs = options.timeoutMs || 45000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const { timeoutMs: _timeoutMs, headers = {}, ...fetchOptions } = options;
+  try {
+    const response = await fetch(path, {
+      ...fetchOptions,
+      headers: { "content-type": "application/json", ...headers },
+      signal: fetchOptions.signal || controller.signal
+    });
+    const text = await response.text();
+    const json = text ? JSON.parse(text) : {};
+    if (!response.ok) throw new Error(json.error || "Request failed.");
+    return json;
+  } catch (error) {
+    if (error.name === "AbortError") throw new Error("Request timed out. Please try again.");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function refreshCrm() {
   const db = await api("/api/crm");
   renderCrm(db);
   loadTemplates();
+  loadActivityPage(true);
 }
 
 function currentBrief() {
@@ -615,35 +747,48 @@ async function generatePromptPlan(button) {
     alert("Describe the campaign first so the AI can generate the call, SMS, and email flow.");
     return null;
   }
+  if (state.planGenerationPromise) {
+    toast("Plan generation is already running...", "info");
+    return state.planGenerationPromise;
+  }
   const original = button ? button.innerHTML : "";
   if (button) {
     button.disabled = true;
     button.classList.add("is-loading");
     button.setAttribute("aria-busy", "true");
-    button.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span> Generating`;
+    button.innerHTML = `<span class="btn-dots" aria-hidden="true"></span> Generating plan`;
   }
-  try {
-    toast("Generating plan...", "info");
-    const result = await api("/api/campaigns/preview", {
-      method: "POST",
-      body: JSON.stringify(brief)
-    });
-    renderStatus(result.status);
-    renderCampaign(result.campaign);
-    toast("Plan generated. Review the Touch map, then launch.", "success");
-    return result.campaign;
-  } catch (error) {
-    alert(error.message);
-    toast("Plan failed to generate. Check provider setup and try again.", "error");
-    return null;
-  } finally {
-    if (button) {
-      button.disabled = false;
-      button.classList.remove("is-loading");
-      button.removeAttribute("aria-busy");
-      button.innerHTML = original;
+  state.planGenerationPromise = (async () => {
+    try {
+      toast("Generating plan...", "info");
+      const result = await api("/api/campaigns/preview", {
+        method: "POST",
+        body: JSON.stringify(brief)
+      });
+      renderStatus(result.status);
+      renderCampaign(result.campaign);
+      const filled = await autoFillTouchMapFromPlan(result.status, button);
+      if (!filled) {
+        toast("Plan generated, but auto-fill failed. Use AI fill or per-node generation.", "error");
+      } else {
+        toast("Plan generated. Review the Touch map, then launch.", "success");
+      }
+      return result.campaign;
+    } catch (error) {
+      alert(error.message);
+      toast("Plan failed to generate. Check provider setup and try again.", "error");
+      return null;
+    } finally {
+      state.planGenerationPromise = null;
+      if (button) {
+        button.disabled = false;
+        button.classList.remove("is-loading");
+        button.removeAttribute("aria-busy");
+        button.innerHTML = original;
+      }
     }
-  }
+  })();
+  return state.planGenerationPromise;
 }
 
 async function loadSettings() {
@@ -701,6 +846,13 @@ $("#addLead").addEventListener("click", () => addLead());
 $("#leadModeBulk").addEventListener("click", () => setLeadMode("bulk"));
 $("#leadModeSingle").addEventListener("click", () => setLeadMode("single"));
 $("#refreshCrm").addEventListener("click", refreshCrm);
+$("#loadMoreActivity").addEventListener("click", async () => {
+  try {
+    await loadActivityPage(false);
+  } catch (error) {
+    alert(error.message);
+  }
+});
 $("#closeEditor").addEventListener("click", closeActivityEditor);
 $("#closeLeadEditor").addEventListener("click", closeLeadEditor);
 $("#rewriteActivityTop").addEventListener("click", () => rewriteCurrentActivity($("#rewriteActivityTop")));
@@ -827,13 +979,6 @@ $("#leadModal").addEventListener("click", (event) => {
 $("#previewCampaign").addEventListener("click", async () => {
   await generatePromptPlan($("#previewCampaign"));
 });
-
-// Fallback: if something blocks direct binding (rare), this still catches clicks.
-document.addEventListener("click", async (event) => {
-  const target = event.target && event.target.closest ? event.target.closest("#previewCampaign") : null;
-  if (!target) return;
-  await generatePromptPlan(target);
-}, true);
 
 $("#jumpToPlan").addEventListener("click", () => {
   const el = document.getElementById("touchMap");

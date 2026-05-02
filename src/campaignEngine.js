@@ -211,15 +211,24 @@ async function generateStepWithClaude({ channel, instruction, campaign }) {
     throw error;
   }
   const htmlInstruction = channel === "email"
-    ? "Return an email as JSON with keys: title, delayMinutes, subject, body, html. html must be complete email-safe HTML with inline styles and a clear CTA. body must be plain text. Use placeholders like {{lead.name}}."
-    : "Return JSON with keys: title, delayMinutes, body. body must be plain text only. No HTML.";
+    ? "Return an email as JSON with keys: title, subject, body, html. html must be complete email-safe HTML with inline styles and a clear CTA button/link. body must be plain text. Use placeholders like {{lead.name}} and {{lead.company}}."
+    : "Return JSON with keys: title, body. body must be plain text only. No HTML.";
+
+  const compliance = [
+    "Compliance requirements:",
+    "- SMS must include 'Reply STOP to opt out.'",
+    "- Email must include a one-line unsubscribe note like 'Unsubscribe: reply STOP' or similar (no real links required).",
+    "- Do not use deceptive urgency or false claims.",
+    "- Do not include real phone numbers or email addresses."
+  ].join("\n");
 
   const prompt = [
     "Generate one drip-funnel step as strict JSON only.",
     "Return ONLY a single JSON object. No markdown. No code fences. No commentary.",
     "The first character of your response must be { and the last character must be }.",
     htmlInstruction,
-    "Do not include real phone numbers or email addresses.",
+    compliance,
+    "You MUST align with the campaign direction, audience, and offer. Mention the offer explicitly.",
     "Keep placeholders {{lead.name}}, {{lead.company}}, and {{campaign.name}} where useful.",
     "",
     `Channel: ${channel}`,
@@ -266,7 +275,6 @@ async function generateStepWithClaude({ channel, instruction, campaign }) {
   }
   return {
     title: clean(parsed.title, `${channel.toUpperCase()} touch`),
-    delayMinutes: Number.isFinite(Number(parsed.delayMinutes)) ? Number(parsed.delayMinutes) : 0,
     subject: channel === "email" ? clean(parsed.subject, "") : "",
     body: clean(parsed.body, ""),
     html: channel === "email" ? clean(parsed.html, "") : ""

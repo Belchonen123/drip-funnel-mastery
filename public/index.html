@@ -12,6 +12,7 @@
         <div>
           <p class="eyebrow">Omni-channel CRM engine</p>
           <h1>Drip Funnel Mastery</h1>
+          <p class="top-subhead">Describe it once. Generate the touch map. Launch calls, SMS, and email. CRM tracks every move.</p>
         </div>
         <div class="status-strip" id="providerStatus"></div>
       </header>
@@ -152,14 +153,14 @@
             <select id="retellAgent"></select>
           </label>
 
-          <div class="action-row">
+          <div class="action-row action-row-top">
             <button class="secondary" type="button" id="previewCampaign" title="Generates your Touch map (call/SMS/email steps + timing) from the campaign prompt. No messages are sent until you launch.">Generate plan</button>
             <button class="secondary" type="button" id="jumpToPlan" title="Scroll to Touch map">Review Touch map</button>
-            <button class="launch" type="button" id="launchCampaignTop">
-              <span>Launch live drip</span>
-              <small>Immediate call + SMS + email, then drip</small>
-            </button>
           </div>
+          <button class="launch launch-wide" type="button" id="launchCampaignTop">
+            <span>Launch live drip</span>
+            <small>Immediate call + SMS + email, then drip</small>
+          </button>
         </form>
 
         <div class="panel hero-panel">
@@ -212,6 +213,10 @@
           <div class="panel">
             <h3>Activity feed</h3>
             <div id="activityFeed" class="activity-feed"></div>
+            <div class="feed-footer">
+              <p class="setup-note" id="activityPagingNote"></p>
+              <button class="secondary" id="loadMoreActivity" type="button">Load more</button>
+            </div>
           </div>
         </div>
       </section>

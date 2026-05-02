@@ -824,6 +824,15 @@ async function handleApi(req, res, url) {
     await writeDbAndSync(db);
     return json(res, 200, db);
   }
+  if (req.method === "GET" && url.pathname === "/api/activities") {
+    const limit = Math.min(200, Math.max(10, Number(url.searchParams.get("limit") || 50)));
+    const cursor = Math.max(0, Number(url.searchParams.get("cursor") || 0));
+    const db = await readDb();
+    const activities = Array.isArray(db.activities) ? db.activities : [];
+    const slice = activities.slice(cursor, cursor + limit).map(activitySnapshot);
+    const nextCursor = cursor + slice.length < activities.length ? cursor + slice.length : null;
+    return json(res, 200, { items: slice, nextCursor, total: activities.length });
+  }
   if (req.method === "POST" && url.pathname === "/api/calls/sync") {
     const db = await readDb();
     const synced = await syncRetellCallStatuses(db);
