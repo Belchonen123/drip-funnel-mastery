@@ -1043,12 +1043,97 @@ button:active {
 
 .recommendation-list article,
 .suppression-row,
-.lead-intel {
+.lead-intel,
+.campaign-control-card,
+.integration-card,
+.branch-step,
+.variant-card {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--panel-soft);
   padding: 12px;
   box-shadow: var(--shadow-xs);
+}
+
+.campaign-control-list,
+.integration-grid,
+.branch-editor,
+.variant-list,
+.ai-test-form {
+  display: grid;
+  gap: 10px;
+}
+
+.campaign-control-card,
+.integration-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.campaign-control-card p,
+.integration-card p,
+.integration-card small {
+  margin: 0;
+  color: var(--muted);
+}
+
+.success-soft {
+  color: #047857;
+  background: #ecfdf5;
+}
+
+.activity-log {
+  background: #f8fafc;
+  opacity: 0.92;
+}
+
+.fact-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.fact-grid div {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: #fff;
+  padding: 8px;
+}
+
+.fact-grid span,
+.fact-chip-row strong {
+  display: block;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.fact-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.result-box {
+  min-height: 52px;
+  white-space: pre-wrap;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: #0f172a;
+  color: #e2e8f0;
+  padding: 10px;
+  overflow: auto;
+}
+
+.branch-panel details {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
 }
 
 .recommendation-list article {

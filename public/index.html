@@ -80,6 +80,13 @@
               </div>
               <div id="recentActivity" class="activity-feed compact-feed"></div>
             </div>
+            <div class="panel">
+              <div class="panel-head">
+                <h3>Campaign controls</h3>
+                <span class="muted-label">Pause, resume, and agent routing</span>
+              </div>
+              <div id="campaignControlsPanel" class="campaign-control-list"></div>
+            </div>
           </div>
         </section>
 
@@ -156,6 +163,12 @@
                 </div>
 
                 <label>
+                  Booking link (Cal.com / Calendly)
+                  <input id="bookingUrl" placeholder="https://cal.com/team/intro">
+                </label>
+                <p class="setup-note">Insert <code>{{booking.url}}</code> in any call script, SMS, or email to drop this link automatically.</p>
+
+                <label>
                   Drip template (optional)
                   <select id="campaignTemplate">
                     <option value="">Generate from prompt (recommended)</option>
@@ -221,6 +234,7 @@
                   <span>AI Call</span>
                   <span>CRM</span>
                 </div>
+                <div id="builderCampaignControls" class="campaign-control-list compact-controls"></div>
               </div>
 
               <div class="panel recommendation-panel">
@@ -252,6 +266,25 @@
                 <small>Immediate call + SMS + email, then drip</small>
               </button>
             </div>
+          </div>
+
+          <div class="panel branch-panel">
+            <div class="section-title compact">
+              <div>
+                <p class="eyebrow">Conditional branches</p>
+                <h2>Reply paths</h2>
+              </div>
+            </div>
+            <details open>
+              <summary>If interested - run these touches</summary>
+              <div id="branchInterested" class="branch-editor"></div>
+              <button class="secondary mini" type="button" id="addInterestedStep">Add interested touch</button>
+            </details>
+            <details>
+              <summary>If declined - run these touches</summary>
+              <div id="branchDeclined" class="branch-editor"></div>
+              <button class="secondary mini" type="button" id="addDeclinedStep">Add declined touch</button>
+            </details>
           </div>
         </section>
 
@@ -340,6 +373,43 @@
             </div>
             <p class="setup-note settings-body" id="settingsNote">Keys are stored locally in this project folder. No channel runs in fake-send mode.</p>
           </form>
+          <div class="panel">
+            <div class="panel-head">
+              <h3>AI auto-responder</h3>
+              <button class="text-button" type="button" id="refreshAiResponder">Refresh</button>
+            </div>
+            <div id="aiResponderStatus" class="integration-grid"></div>
+            <div class="ai-test-form">
+              <label>
+                Lead ID
+                <input id="aiTestLeadId" placeholder="lead_...">
+              </label>
+              <label>
+                Channel
+                <select id="aiTestChannel">
+                  <option value="sms">sms</option>
+                  <option value="email">email</option>
+                </select>
+              </label>
+              <label>
+                Subject
+                <input id="aiTestSubject" placeholder="Optional email subject">
+              </label>
+              <label>
+                Test inbound reply
+                <textarea id="aiTestText" rows="3" placeholder="Can you send more details?"></textarea>
+              </label>
+              <button class="secondary" type="button" id="runAiResponderTest">Send test reply</button>
+              <pre id="aiResponderTestResult" class="result-box"></pre>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <h3>Integrations</h3>
+              <span class="muted-label">Connected indicators</span>
+            </div>
+            <div id="integrationStatusPanel" class="integration-grid"></div>
+          </div>
         </section>
       </section>
     </main>
@@ -387,6 +457,8 @@
           Email HTML
           <textarea id="editorHtml" rows="9" placeholder="<div>...</div>"></textarea>
         </label>
+        <div id="editorVariants" class="variant-list"></div>
+        <button class="secondary mini" type="button" id="addActivityVariant">Add variant</button>
         <p class="setup-note" id="editorNote">Queued, paused, failed, and blocked touches can be edited before retrying.</p>
         <div class="action-row">
           <button class="secondary" type="button" id="rewriteActivity">Regenerate</button>

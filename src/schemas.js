@@ -46,6 +46,7 @@ const campaignCreateSchema = z.object({
     goal: optionalString,
     tone: optionalString,
     summary: optionalString,
+    bookingUrl: optionalString,
     steps: z.array(stepSchema).min(3).max(60),
     branches: z.object({
       interested: z.array(stepSchema).max(20).optional(),
@@ -85,6 +86,11 @@ const activityUpdateSchema = z.object({
   body: optionalString,
   subject: optionalString,
   html: optionalString,
+  variants: z.array(z.object({
+    subject: optionalString,
+    body: optionalString,
+    html: optionalString
+  })).optional(),
   requeue: z.boolean().optional()
 });
 

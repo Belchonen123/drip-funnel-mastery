@@ -134,6 +134,14 @@ async function saveEnvSettings(settings) {
     `RETELL_API_KEY=${current.RETELL_API_KEY || ""}`,
     `RETELL_FROM_NUMBER=${current.RETELL_FROM_NUMBER || ""}`,
     `RETELL_AGENT_ID=${current.RETELL_AGENT_ID || ""}`,
+    `RETELL_WEBHOOK_SECRET=${current.RETELL_WEBHOOK_SECRET || ""}`,
+    "",
+    "# Integrations",
+    `SLACK_WEBHOOK_URL=${current.SLACK_WEBHOOK_URL || ""}`,
+    `HUBSPOT_PRIVATE_APP_TOKEN=${current.HUBSPOT_PRIVATE_APP_TOKEN || ""}`,
+    `CALENDAR_BOOKING_URL=${current.CALENDAR_BOOKING_URL || ""}`,
+    `SENDGRID_INBOUND_SECRET=${current.SENDGRID_INBOUND_SECRET || ""}`,
+    `TELNYX_INBOUND_SECRET=${current.TELNYX_INBOUND_SECRET || ""}`,
     "",
     "# CRM sync target: Convex",
     `CONVEX_URL=${current.CONVEX_URL || ""}`,
@@ -159,6 +167,7 @@ function getSettingsSummary() {
       TWILIO_FROM_NUMBER: process.env.TWILIO_FROM_NUMBER || "",
       RETELL_FROM_NUMBER: process.env.RETELL_FROM_NUMBER || "",
       RETELL_AGENT_ID: process.env.RETELL_AGENT_ID || "",
+      CALENDAR_BOOKING_URL: process.env.CALENDAR_BOOKING_URL || "",
       CONVEX_URL: process.env.CONVEX_URL || ""
     }
   };
@@ -295,12 +304,15 @@ function convexCampaign(campaign) {
       delayMinutes: Number(step.delayMinutes || 0),
       body: String(step.body || ""),
       subject: cleanOptional(step.subject),
-      html: cleanOptional(step.html)
+      html: cleanOptional(step.html),
+      variants: Array.isArray(step.variants) ? step.variants : []
     })) : [],
+    branches: campaign.branches || {},
     status: campaign.status || "",
     description: campaign.description || "",
     audience: campaign.audience || "",
     offer: campaign.offer || "",
+    bookingUrl: campaign.bookingUrl || "",
     retellAgentId: cleanOptional(campaign.retellAgentId),
     createdAt: campaign.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString()
@@ -1107,9 +1119,9 @@ function extractEmail(text) {
   return match ? match[0] : "";
 }
 
-function validateCampaignSteps(steps) {
+function validateCampaignSteps(steps, { requireFirstWave = true, minSteps = 3 } = {}) {
   if (!Array.isArray(steps)) return { ok: false, error: "campaign.steps must be an array." };
-  if (steps.length < 3) return { ok: false, error: "campaign.steps must have at least 3 touches." };
+  if (steps.length < minSteps) return { ok: false, error: `campaign.steps must have at least ${minSteps} touches.` };
   if (steps.length > 60) return { ok: false, error: "campaign.steps is too long (max 60)." };
   const normalized = [];
   for (const step of steps) {
@@ -1125,8 +1137,16 @@ function validateCampaignSteps(steps) {
     if (!body) return { ok: false, error: "Each step.body is required." };
     const subject = String(step.subject || "").trim();
     const html = String(step.html || "").trim();
-    normalized.push({ channel, title, when, delayMinutes, body, subject, html });
+    const variants = Array.isArray(step.variants)
+      ? step.variants.slice(0, 10).map((variant) => ({
+        subject: String(variant && variant.subject || "").trim(),
+        body: String(variant && variant.body || "").trim(),
+        html: String(variant && variant.html || "").trim()
+      })).filter((variant) => variant.subject || variant.body || variant.html)
+      : [];
+    normalized.push({ channel, title, when, delayMinutes, body, subject, html, variants });
   }
+  if (!requireFirstWave) return { ok: true, steps: normalized.sort((a, b) => a.delayMinutes - b.delayMinutes) };
   const firstWave = new Set(normalized.filter((s) => s.delayMinutes === 0).map((s) => s.channel));
   for (const required of ["call", "sms", "email"]) {
     if (!firstWave.has(required)) return { ok: false, error: "First wave must include call, sms, and email with delayMinutes 0." };
@@ -1144,13 +1164,27 @@ async function orchestrateCampaign(payload) {
       err.statusCode = 400;
       throw err;
     }
+    const branches = {};
+    for (const key of ["interested", "declined"]) {
+      const branchSteps = (payload.campaign.branches && payload.campaign.branches[key]) || [];
+      if (!branchSteps.length) continue;
+      const branch = validateCampaignSteps(branchSteps, { requireFirstWave: false, minSteps: 1 });
+      if (!branch.ok) {
+        const err = new Error(`Branch ${key}: ${branch.error}`);
+        err.statusCode = 400;
+        throw err;
+      }
+      branches[key] = branch.steps;
+    }
     campaign = {
       name: String(payload.campaign.name || "Custom drip").trim() || "Custom drip",
       goal: String(payload.campaign.goal || "convert interest into a conversation").trim(),
       tone: String(payload.campaign.tone || "professional").trim(),
       summary: String(payload.campaign.summary || "Custom drip campaign.").trim(),
+      bookingUrl: String(payload.campaign.bookingUrl || "").trim(),
       generatedBy: "operator",
-      steps: validated.steps
+      steps: validated.steps,
+      branches
     };
   } else {
     campaign = await buildCampaign(payload.description || "", payload.audience || "", payload.offer || "");
@@ -1164,6 +1198,7 @@ async function orchestrateCampaign(payload) {
     description: payload.description || "",
     audience: payload.audience || "",
     offer: payload.offer || "",
+    bookingUrl: campaign.bookingUrl || "",
     retellAgentId: payload.retellAgentId || ""
   };
 
@@ -1457,6 +1492,7 @@ async function handleApi(req, res, url) {
     activity.body = String(payload.body || "").trim();
     activity.subject = String(payload.subject || "").trim();
     activity.html = String(payload.html || "").trim();
+    activity.variants = Array.isArray(payload.variants) ? payload.variants : activity.variants;
     activity.detail = "Edited by operator.";
     activity.status = payload.requeue ? "queued" : activity.status;
     activity.updatedAt = new Date().toISOString();
