@@ -43,9 +43,10 @@ describe("applyReplyToLead - opt-out", () => {
     expect(byId.a3.status).toBe("started"); // already in-flight, untouched
     expect(byId.a4.status).toBe("queued"); // unrelated lead, untouched
 
-    // Inbound reply itself is logged at top of timeline.
-    expect(db.activities[0].title).toMatch(/Inbound sms reply/);
-    expect(db.activities[0].channel).toBe("sms");
+    // Inbound reply itself is logged (top entry may be the auto-responder).
+    const inbound = db.activities.find((a) => /Inbound sms reply/.test(a.title || ""));
+    expect(inbound).toBeTruthy();
+    expect(inbound.channel).toBe("sms");
   });
 });
 
