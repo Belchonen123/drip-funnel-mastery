@@ -951,6 +951,11 @@ button:active {
   transform: translateY(-1px);
 }
 
+.touch.needs-body {
+  border-color: rgba(220, 38, 38, 0.55);
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.1), var(--shadow-md);
+}
+
 .touch-call {
   border-left-color: var(--green);
 }

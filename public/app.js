@@ -15,7 +15,8 @@ const state = {
   leadSearch: "",
   leadStageFilter: "",
   leadSortDesc: true,
-  dnc: []
+  dnc: [],
+  invalidStepIndex: -1
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -342,7 +343,7 @@ function renderTouchMap() {
   }
   if (!state.planEditMode) {
     $("#touchMap").innerHTML = state.planSteps.map((step, index) => `
-      <article class="touch touch-${escapeHtml(step.channel)}" data-step-index="${index}">
+      <article class="touch touch-${escapeHtml(step.channel)} ${state.invalidStepIndex === index ? "needs-body" : ""}" data-step-index="${index}">
         ${badge(step.channel)}
         <div class="touch-body">
           <div class="touch-head">
@@ -399,7 +400,7 @@ function renderTouchMap() {
     const isEmail = step.channel === "email";
     const delayValue = Number.isFinite(Number(step.delayMinutes)) ? Number(step.delayMinutes) : 0;
     return `
-    <article class="touch touch-${escapeHtml(step.channel)} is-editing" data-step-index="${index}">
+    <article class="touch touch-${escapeHtml(step.channel)} is-editing ${state.invalidStepIndex === index ? "needs-body" : ""}" data-step-index="${index}">
       ${badge(step.channel)}
       <div class="touch-body">
         <div class="touch-head">
@@ -588,6 +589,67 @@ async function aiFillStepNoPrompt(index, instruction) {
   if (step.channel === "email") {
     step.subject = result.step.subject || step.subject;
     step.html = result.step.html || step.html;
+  }
+}
+
+function missingBodySteps() {
+  return (state.planSteps || [])
+    .map((step, index) => ({ step, index }))
+    .filter(({ step }) => !String(step.body || "").trim());
+}
+
+function focusTouchStep(index) {
+  state.invalidStepIndex = index;
+  state.planEditMode = true;
+  $("#togglePlanEdit").textContent = "Done editing";
+  renderTouchMap();
+  const node = document.querySelector(`[data-step-index="${index}"]`);
+  if (node) node.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+async function ensureTouchMapReadyForLaunch(button) {
+  const missing = missingBodySteps();
+  if (!missing.length) {
+    state.invalidStepIndex = -1;
+    return true;
+  }
+
+  const first = missing[0];
+  focusTouchStep(first.index);
+  const label = `Touch #${first.index + 1}`;
+  const confirmed = await confirmAction(`${label} is missing its message/script body. Generate missing copy now so this campaign can launch?`, {
+    title: "Touch map needs copy",
+    confirmLabel: "Generate copy"
+  });
+  if (!confirmed) {
+    notify(`${label} needs copy before launch. Fill the Content field or use Generate with AI.`, { type: "error" });
+    return false;
+  }
+
+  const original = button ? button.innerHTML : "";
+  if (button) {
+    button.disabled = true;
+    button.innerHTML = "<span>Writing missing copy...</span><small>Preparing touch map</small>";
+  }
+  try {
+    for (const { step, index } of missing) {
+      const instruction = step.title
+        ? `Write this ${step.channel.toUpperCase()} touch for launch: ${step.title}. Timing: ${step.when}. Include a clear CTA and use the campaign audience/offer.`
+        : `Write a strong ${step.channel.toUpperCase()} touch for launch. Timing: ${step.when}. Include a clear CTA and use the campaign audience/offer.`;
+      await aiFillStepNoPrompt(index, instruction);
+    }
+    state.invalidStepIndex = -1;
+    renderTouchMap();
+    return true;
+  } catch (error) {
+    focusTouchStep(first.index);
+    notify(`I couldn't generate the missing copy: ${error.message}. Fill the highlighted Content field or check the AI key.`, { type: "error" });
+    return false;
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.innerHTML = original;
+    }
   }
 }
 
@@ -1603,6 +1665,7 @@ $("#jumpToPlan").addEventListener("click", () => {
 });
 
 async function launchLiveDrip(submitter) {
+  const button = submitter || $("#launchCampaign");
   const leads = collectLeads();
   if (!leads.length) {
     notify("Add at least one lead before launching.", { type: "error" });
@@ -1616,10 +1679,10 @@ async function launchLiveDrip(submitter) {
     const generated = await generatePromptPlan($("#previewCampaign"));
     if (!generated) return;
   }
+  if (!await ensureTouchMapReadyForLaunch(button)) return;
   const confirmed = await confirmAction("Launch this live drip now? This immediately starts the AI call, SMS, and email wave, then continues queued follow-ups.", { title: "Launch live drip?", confirmLabel: "Launch now", danger: true });
   if (!confirmed) return;
 
-  const button = submitter || $("#launchCampaign");
   const original = button ? button.innerHTML : "";
   if (button) {
     button.disabled = true;
