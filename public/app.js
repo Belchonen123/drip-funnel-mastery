@@ -572,7 +572,7 @@ async function aiGenerateStep(index, button, instructionOverride = "") {
 
 async function aiFillStepNoPrompt(index, instruction) {
   const step = state.planSteps[index];
-  if (!step) return;
+  if (!step) return false;
   const brief = currentBrief();
   const result = await api("/api/campaigns/step-generate", {
     method: "POST",
@@ -589,6 +589,16 @@ async function aiFillStepNoPrompt(index, instruction) {
   if (step.channel === "email") {
     step.subject = result.step.subject || step.subject;
     step.html = result.step.html || step.html;
+  }
+  return Boolean(String(step.body || "").trim());
+}
+
+function applyFallbackStepCopy(step, index, previous = {}) {
+  step.title = step.title || previous.title || channelTitle(step.channel, index, previous.title || "");
+  step.body = previous.body || channelBody(step.channel);
+  if (step.channel === "email") {
+    step.subject = previous.subject || step.subject || channelSubject(step.channel);
+    step.html = previous.html || step.html || channelHtml(step.channel, step.body);
   }
 }
 
@@ -636,7 +646,14 @@ async function ensureTouchMapReadyForLaunch(button) {
       const instruction = step.title
         ? `Write this ${step.channel.toUpperCase()} touch for launch: ${step.title}. Timing: ${step.when}. Include a clear CTA and use the campaign audience/offer.`
         : `Write a strong ${step.channel.toUpperCase()} touch for launch. Timing: ${step.when}. Include a clear CTA and use the campaign audience/offer.`;
-      await aiFillStepNoPrompt(index, instruction);
+      const filled = await aiFillStepNoPrompt(index, instruction);
+      if (!filled) applyFallbackStepCopy(step, index);
+    }
+    const stillMissing = missingBodySteps();
+    if (stillMissing.length) {
+      focusTouchStep(stillMissing[0].index);
+      notify(`Touch #${stillMissing[0].index + 1} still needs copy before launch.`, { type: "error" });
+      return false;
     }
     state.invalidStepIndex = -1;
     renderTouchMap();
@@ -655,8 +672,11 @@ async function ensureTouchMapReadyForLaunch(button) {
 
 async function autoFillTouchMapFromPlan(sourceStatus, button) {
   const aiReady = sourceStatus && sourceStatus.ai && sourceStatus.ai.ready;
-  if (!aiReady) return;
-  if (!state.planSteps.length) return;
+  if (!state.planSteps.length) return true;
+  if (!aiReady) {
+    toast("Plan generated with template copy. Add an Anthropic key to AI-fill every node.", "info");
+    return true;
+  }
 
   const maxSteps = Math.min(18, state.planSteps.length);
   const original = button ? button.innerHTML : "";
@@ -670,6 +690,12 @@ async function autoFillTouchMapFromPlan(sourceStatus, button) {
     toast("Writing touch map copy...", "info");
     for (let i = 0; i < maxSteps; i += 1) {
       const step = state.planSteps[i];
+      const previous = {
+        title: step.title || "",
+        body: step.body || "",
+        subject: step.subject || "",
+        html: step.html || ""
+      };
       const channel = step.channel.toUpperCase();
       const instruction = step.title
         ? `Write this ${channel} touch for the campaign: ${step.title}. Timing: ${step.when}. Must reference the campaign direction/offer and include a clear CTA. For EMAIL: include subject + complete email-safe HTML with inline styles.`
@@ -681,10 +707,20 @@ async function autoFillTouchMapFromPlan(sourceStatus, button) {
         step.subject = "";
         step.html = "";
       }
-      await aiFillStepNoPrompt(i, instruction);
+      try {
+        const filled = await aiFillStepNoPrompt(i, instruction);
+        if (!filled) {
+          applyFallbackStepCopy(step, i, previous);
+          ok = false;
+        }
+      } catch (error) {
+        applyFallbackStepCopy(step, i, previous);
+        ok = false;
+        console.error(`Auto-fill failed for touch ${i + 1}`, error);
+      }
       if ((i + 1) % 2 === 0 || i === maxSteps - 1) renderTouchMap();
     }
-    toast("Touch map filled. Review and launch.", "success");
+    toast(ok ? "Touch map filled. Review and launch." : "Touch map filled with safe fallback copy where AI failed. Review before launch.", ok ? "success" : "info");
   } catch (error) {
     ok = false;
     toast(`Auto-fill failed: ${error && error.message ? error.message : "Unknown error"}. You can still use AI fill per-node.`, "error");
