@@ -445,6 +445,11 @@ select:focus {
 .lead-mode {
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: #f8fafc;
+  padding: 8px;
+  box-shadow: var(--shadow-xs);
 }
 
 .lead-mode-actions,
@@ -462,6 +467,20 @@ select:focus {
 .toolbar,
 .editor-actions {
   justify-content: flex-end;
+}
+
+.lead-mode-actions {
+  justify-content: flex-end;
+}
+
+.add-lead-action {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: var(--shadow-indigo);
+}
+
+.add-lead-action:hover {
+  background: #4338ca;
 }
 
 .csv-import {
