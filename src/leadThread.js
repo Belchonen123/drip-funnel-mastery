@@ -50,7 +50,7 @@ function normalizedType(activity) {
 }
 
 function entry(activity) {
-  return {
+  const e = {
     id: activity.id,
     direction: direction(activity),
     type: normalizedType(activity),
@@ -67,6 +67,20 @@ function entry(activity) {
     variantIndex: typeof activity.variantIndex === "number" ? activity.variantIndex : null,
     at: activity.lastAttemptAt || activity.lastSyncAt || activity.updatedAt || activity.createdAt || ""
   };
+  // Call-specific artifacts (populated by syncRetellCallStatuses).
+  if (activity.recordingUrl) e.recordingUrl = activity.recordingUrl;
+  if (activity.callLogUrl) e.callLogUrl = activity.callLogUrl;
+  if (activity.transcript) e.transcript = activity.transcript;
+  if (Array.isArray(activity.transcriptTurns)) e.transcriptTurns = activity.transcriptTurns;
+  if (activity.callSummary) e.callSummary = activity.callSummary;
+  if (activity.userSentiment) e.userSentiment = activity.userSentiment;
+  if (typeof activity.callSuccessful === "boolean") e.callSuccessful = activity.callSuccessful;
+  if (typeof activity.inVoicemail === "boolean") e.inVoicemail = activity.inVoicemail;
+  if (activity.callDurationMs) e.callDurationMs = activity.callDurationMs;
+  if (activity.callStartedAt) e.callStartedAt = activity.callStartedAt;
+  if (activity.callEndedAt) e.callEndedAt = activity.callEndedAt;
+  if (activity.disconnectionReason) e.disconnectionReason = activity.disconnectionReason;
+  return e;
 }
 
 /**
