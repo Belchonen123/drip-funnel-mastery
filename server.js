@@ -23,6 +23,7 @@ const { cleanInboundEmail } = require("./src/emailParse");
 const slack = require("./src/integrations/slack");
 const hubspot = require("./src/integrations/hubspot");
 const campaignControls = require("./src/campaignControls");
+const extractor = require("./src/extractor");
 
 const PORT = Number(process.env.PORT || 4177);
 const ROOT = __dirname;
@@ -526,6 +527,39 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
     detail: `Classified as ${classification.intent} (${classification.confidence}). ${classification.reason}.${pausedCount ? ` Paused ${pausedCount} queued activities.` : ""}${fromNumber ? ` From: ${fromNumber}.` : ""}`,
     createdAt: now
   });
+
+  // Information extraction from the inbound message. Pulls structured facts
+  // (email/phone/title/timezone/budget/objections/etc) and folds them into
+  // the lead record. Regex always runs; AI runs when EXTRACT_FACTS_AI=1.
+  // Skip on opt_out - we don't enrich a lead we're suppressing.
+  if (lead && classification.intent !== "opt_out") {
+    try {
+      const ctx = { lead, history: aiResponder.recentConversation(db, lead.id) };
+      const extraction = await extractor.extract(text, ctx);
+      const merged = extractor.mergeIntoLead(lead, extraction);
+      if (merged.changedFields.length || Object.keys(merged.appendedLists).length) {
+        const parts = [];
+        if (merged.changedFields.length) parts.push(`set ${merged.changedFields.join(", ")}`);
+        for (const [k, n] of Object.entries(merged.appendedLists)) parts.push(`+${n} ${k}`);
+        db.activities.unshift({
+          id: id("act"),
+          campaignId: null,
+          leadId: lead.id,
+          channel,
+          title: `Lead enriched from ${channel}`,
+          body: extraction.summary || "",
+          scheduledFor: "auto",
+          status: "log",
+          provider: "extractor",
+          providerId: null,
+          detail: parts.join(" | "),
+          createdAt: new Date().toISOString()
+        });
+      }
+    } catch (error) {
+      console.error("extractor failed", error.message);
+    }
+  }
 
   // Auto-responder: opt-out confirmation. SMS for TCPA, email when the lead
   // unsubscribes via email (CAN-SPAM doesn't require it but it's polite and
