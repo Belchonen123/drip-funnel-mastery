@@ -1,4 +1,4 @@
-const https = require("https");
+const HTTP_TIMEOUT_MS = Number(process.env.HTTP_TIMEOUT_MS || 20_000);
 
 function has(value) {
   return Boolean(String(value || "").trim());
@@ -97,26 +97,36 @@ function stripSubject(message) {
   return String(message || "").replace(/^Subject:.*?(\r?\n){1,2}/i, "");
 }
 
-function requestJson(options, payload) {
-  return new Promise((resolve) => {
-    const req = https.request(options, (res) => {
-      const chunks = [];
-      res.on("data", (chunk) => chunks.push(chunk));
-      res.on("end", () => {
-        const raw = Buffer.concat(chunks).toString("utf8");
-        let json = {};
-        try {
-          json = raw ? JSON.parse(raw) : {};
-        } catch {
-          json = { raw };
-        }
-        resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, statusCode: res.statusCode, json });
-      });
+async function safeJson(response) {
+  const text = await response.text();
+  if (!text) return {};
+  try { return JSON.parse(text); } catch { return { raw: text }; }
+}
+
+async function httpJson(url, { method = "POST", headers = {}, body, timeoutMs = HTTP_TIMEOUT_MS } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, {
+      method,
+      headers: { "content-type": "application/json", ...headers },
+      body: body !== undefined ? (typeof body === "string" ? body : JSON.stringify(body)) : undefined,
+      signal: controller.signal
     });
-    req.on("error", (error) => resolve({ ok: false, statusCode: 0, json: { error: error.message } }));
-    req.write(JSON.stringify(payload));
-    req.end();
-  });
+    return { ok: response.ok, statusCode: response.status, json: await safeJson(response) };
+  } catch (error) {
+    const detail = error.name === "AbortError" ? `Request timed out after ${timeoutMs}ms.` : error.message;
+    return { ok: false, statusCode: 0, json: { error: detail } };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function failureDetail(json) {
+  // Avoid echoing back potentially-large or sensitive provider responses verbatim.
+  if (json && typeof json === "object" && json.error) return String(json.error).slice(0, 500);
+  if (json && typeof json === "object" && json.message) return String(json.message).slice(0, 500);
+  return "Provider rejected the request.";
 }
 
 async function sendEmail(context) {
@@ -136,20 +146,15 @@ async function sendEmail(context) {
     text: stripSubject(message)
   };
   if (html) payload.html = html;
-  const result = await requestJson({
-    hostname: "api.resend.com",
-    path: "/emails",
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-      "content-type": "application/json"
-    }
-  }, payload);
+  const result = await httpJson("https://api.resend.com/emails", {
+    headers: { authorization: `Bearer ${process.env.RESEND_API_KEY}` },
+    body: payload
+  });
   return {
     status: result.ok ? "sent" : "failed",
     provider: "resend",
     id: result.json.id,
-    detail: result.ok ? "Email sent by Resend." : JSON.stringify(result.json)
+    detail: result.ok ? "Email sent by Resend." : failureDetail(result.json)
   };
 }
 
@@ -163,24 +168,19 @@ async function sendSms(context) {
     return blocked("SMS", "telnyx", status.sms.missing);
   }
   if (has(process.env.TELNYX_API_KEY) && has(process.env.TELNYX_FROM_NUMBER)) {
-    const result = await requestJson({
-      hostname: "api.telnyx.com",
-      path: "/v2/messages",
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${process.env.TELNYX_API_KEY}`,
-        "content-type": "application/json"
+    const result = await httpJson("https://api.telnyx.com/v2/messages", {
+      headers: { authorization: `Bearer ${process.env.TELNYX_API_KEY}` },
+      body: {
+        from: process.env.TELNYX_FROM_NUMBER,
+        to: context.lead.phone,
+        text: message
       }
-    }, {
-      from: process.env.TELNYX_FROM_NUMBER,
-      to: context.lead.phone,
-      text: message
     });
     return {
       status: result.ok ? "sent" : "failed",
       provider: "telnyx",
       id: result.json.data && result.json.data.id,
-      detail: result.ok ? "SMS sent by Telnyx." : JSON.stringify(result.json)
+      detail: result.ok ? "SMS sent by Telnyx." : failureDetail(result.json)
     };
   }
   const params = new URLSearchParams({
@@ -189,35 +189,18 @@ async function sendSms(context) {
     Body: message
   });
   const auth = Buffer.from(`${process.env.TWILIO_ACCOUNT_SID}:${process.env.TWILIO_AUTH_TOKEN}`).toString("base64");
-  const result = await new Promise((resolve) => {
-    const req = https.request({
-      hostname: "api.twilio.com",
-      path: `/2010-04-01/Accounts/${process.env.TWILIO_ACCOUNT_SID}/Messages.json`,
-      method: "POST",
-      headers: {
-        authorization: `Basic ${auth}`,
-        "content-type": "application/x-www-form-urlencoded",
-        "content-length": Buffer.byteLength(params.toString())
-      }
-    }, (res) => {
-      const chunks = [];
-      res.on("data", (chunk) => chunks.push(chunk));
-      res.on("end", () => {
-        const raw = Buffer.concat(chunks).toString("utf8");
-        let json = {};
-        try { json = JSON.parse(raw); } catch { json = { raw }; }
-        resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, json });
-      });
-    });
-    req.on("error", (error) => resolve({ ok: false, json: { error: error.message } }));
-    req.write(params.toString());
-    req.end();
+  const result = await httpJson(`https://api.twilio.com/2010-04-01/Accounts/${process.env.TWILIO_ACCOUNT_SID}/Messages.json`, {
+    headers: {
+      authorization: `Basic ${auth}`,
+      "content-type": "application/x-www-form-urlencoded"
+    },
+    body: params.toString()
   });
   return {
     status: result.ok ? "sent" : "failed",
     provider: "twilio",
     id: result.json.sid,
-    detail: result.ok ? "SMS sent by Twilio." : JSON.stringify(result.json)
+    detail: result.ok ? "SMS sent by Twilio." : failureDetail(result.json)
   };
 }
 
@@ -243,20 +226,15 @@ async function startAiCall(context, selectedAgentId) {
     }
   };
   if (agentId) payload.override_agent_id = agentId;
-  const result = await requestJson({
-    hostname: "api.retellai.com",
-    path: "/v2/create-phone-call",
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${process.env.RETELL_API_KEY}`,
-      "content-type": "application/json"
-    }
-  }, payload);
+  const result = await httpJson("https://api.retellai.com/v2/create-phone-call", {
+    headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` },
+    body: payload
+  });
   return {
     status: result.ok ? "started" : "failed",
     provider: "retell",
     id: result.json.call_id || result.json.callId,
-    detail: result.ok ? "Retell AI phone call started." : JSON.stringify(result.json)
+    detail: result.ok ? "Retell AI phone call started." : failureDetail(result.json)
   };
 }
 
@@ -264,50 +242,18 @@ async function getAiCall(callId) {
   if (!has(process.env.RETELL_API_KEY)) {
     return { ok: false, detail: "Missing RETELL_API_KEY." };
   }
-  const result = await new Promise((resolve) => {
-    const req = https.request({
-      hostname: "api.retellai.com",
-      path: `/v2/get-call/${encodeURIComponent(callId)}`,
-      method: "GET",
-      headers: {
-        authorization: `Bearer ${process.env.RETELL_API_KEY}`
-      }
-    }, (res) => {
-      const chunks = [];
-      res.on("data", (chunk) => chunks.push(chunk));
-      res.on("end", () => {
-        const raw = Buffer.concat(chunks).toString("utf8");
-        let json = {};
-        try { json = raw ? JSON.parse(raw) : {}; } catch { json = { raw }; }
-        resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, json });
-      });
-    });
-    req.on("error", (error) => resolve({ ok: false, json: { error: error.message } }));
-    req.end();
+  const result = await httpJson(`https://api.retellai.com/v2/get-call/${encodeURIComponent(callId)}`, {
+    method: "GET",
+    headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` }
   });
-  return result.ok ? { ok: true, call: result.json } : { ok: false, detail: JSON.stringify(result.json) };
+  return result.ok ? { ok: true, call: result.json } : { ok: false, detail: failureDetail(result.json) };
 }
 
 async function listRetellPhoneNumbers() {
   if (!has(process.env.RETELL_API_KEY)) return { numbers: [], mode: "unconfigured", detail: "Add RETELL_API_KEY to load live numbers." };
-  const result = await new Promise((resolve) => {
-    const req = https.request({
-      hostname: "api.retellai.com",
-      path: "/v2/list-phone-numbers",
-      method: "GET",
-      headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` }
-    }, (res) => {
-      const chunks = [];
-      res.on("data", (chunk) => chunks.push(chunk));
-      res.on("end", () => {
-        const raw = Buffer.concat(chunks).toString("utf8");
-        let json = {};
-        try { json = raw ? JSON.parse(raw) : {}; } catch { json = { raw }; }
-        resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, json });
-      });
-    });
-    req.on("error", (error) => resolve({ ok: false, json: { error: error.message } }));
-    req.end();
+  const result = await httpJson("https://api.retellai.com/v2/list-phone-numbers", {
+    method: "GET",
+    headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` }
   });
   const source = Array.isArray(result.json.items) ? result.json.items : [];
   return {
@@ -317,7 +263,7 @@ async function listRetellPhoneNumbers() {
       type: item.phone_number_type
     })).filter((item) => item.phoneNumber),
     mode: result.ok ? "live" : "error",
-    detail: result.ok ? "Phone numbers loaded." : JSON.stringify(result.json)
+    detail: result.ok ? "Phone numbers loaded." : failureDetail(result.json)
   };
 }
 
@@ -325,31 +271,16 @@ async function listRetellAgents() {
   if (!has(process.env.RETELL_API_KEY)) return { agents: [], mode: "unconfigured", detail: "Add RETELL_API_KEY to load live agents." };
   const phoneNumbers = await listRetellPhoneNumbers();
   const outboundDefaults = new Set((phoneNumbers.numbers || []).map((item) => item.outboundAgentId).filter(Boolean));
-  const result = await new Promise((resolve) => {
-    const req = https.request({
-      hostname: "api.retellai.com",
-      path: "/list-agents",
-      method: "GET",
-      headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` }
-    }, (res) => {
-      const chunks = [];
-      res.on("data", (chunk) => chunks.push(chunk));
-      res.on("end", () => {
-        const raw = Buffer.concat(chunks).toString("utf8");
-        let json = {};
-        try { json = raw ? JSON.parse(raw) : {}; } catch { json = { raw }; }
-        resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, json });
-      });
-    });
-    req.on("error", (error) => resolve({ ok: false, json: { error: error.message } }));
-    req.end();
+  const result = await httpJson("https://api.retellai.com/list-agents", {
+    method: "GET",
+    headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` }
   });
   const source = Array.isArray(result.json) ? result.json : result.json.agents || [];
   const byId = new Map();
   for (const agent of source) {
     const id = agent.agent_id || agent.agentId || agent.id;
     if (!id) continue;
-    const isPublished = Boolean(agent.is_published || agent.published_version !== null && agent.published_version !== undefined);
+    const isPublished = Boolean(agent.is_published || (agent.published_version !== null && agent.published_version !== undefined));
     if (!isPublished) continue;
     const version = Number(agent.version || agent.agent_version || agent.published_version || 0);
     const item = {
@@ -370,8 +301,8 @@ async function listRetellAgents() {
   return {
     agents,
     mode: result.ok ? "live" : "error",
-    detail: result.ok ? `${agents.length} published/callable agents loaded. Draft agents hidden.` : JSON.stringify(result.json)
+    detail: result.ok ? `${agents.length} published/callable agents loaded. Draft agents hidden.` : failureDetail(result.json)
   };
 }
 
-module.exports = { ENV_KEYS, sendEmail, sendSms, startAiCall, getAiCall, listRetellAgents, listRetellPhoneNumbers, providerStatus };
+module.exports = { ENV_KEYS, sendEmail, sendSms, startAiCall, getAiCall, listRetellAgents, listRetellPhoneNumbers, providerStatus, httpJson };
