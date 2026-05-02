@@ -115,6 +115,63 @@ function channelHtml(channel, body) {
   return `<p>${escapeHtml(String(body || "").trim()).replace(/\n{2,}/g, "</p><p>").replace(/\n/g, "<br>")}</p>`;
 }
 
+function splitEmailSubject(body, fallbackSubject = "") {
+  const text = String(body || "").trim();
+  const match = text.match(/^Subject:\s*(.+?)(?:\r?\n){1,2}([\s\S]*)$/i);
+  if (!match) return { subject: fallbackSubject, body: text };
+  return {
+    subject: String(match[1] || fallbackSubject).trim(),
+    body: String(match[2] || "").trim()
+  };
+}
+
+function campaignEmailFallback(step, index) {
+  const brief = currentBrief();
+  const offer = brief.offer.trim() || "the next step";
+  const audience = brief.audience.trim() || "busy business owners";
+  const direction = brief.description.trim() || "this campaign";
+  const label = `${step.title || ""} ${step.when || ""}`.toLowerCase();
+  const unsubscribe = "Unsubscribe: reply STOP and I will close the loop.";
+  const angles = [
+    {
+      test: /immediate|opener|launch/,
+      subject: `Quick context on ${offer}`,
+      body: `Hi {{lead.name}},\n\nI am reaching out because ${direction}. For ${audience}, ${offer} can be a practical next step if the timing is right.\n\nI am also following up by AI call and SMS so you can respond wherever is easiest. Worth a quick look?\n\n${unsubscribe}`
+    },
+    {
+      test: /recap|day 2|follow-up/,
+      subject: `The short version on ${offer}`,
+      body: `Hi {{lead.name}},\n\nQuick recap in case my call or text reached you at a bad time: ${offer} is meant to help ${audience} move from cold interest into a real conversation without adding another tool or workflow.\n\nIf this is relevant for {{lead.company}}, reply with the best next step and I will send the useful details.\n\n${unsubscribe}`
+    },
+    {
+      test: /close|loop|day 4/,
+      subject: `Should I close the loop?`,
+      body: `Hi {{lead.name}},\n\nI do not want to keep chasing if this is not useful. I am checking once more because ${offer} may still be worth reviewing for {{lead.company}}.\n\nShould I send the short breakdown, or close this out for now?\n\n${unsubscribe}`
+    },
+    {
+      test: /value|day 8/,
+      subject: `A useful angle before I close this out`,
+      body: `Hi {{lead.name}},\n\nOne useful way to look at this: ${offer} is not just another follow-up. It gives ${audience} a cleaner way to decide whether the opportunity is worth a live conversation.\n\nIf you want, reply with one question and I will answer directly.\n\n${unsubscribe}`
+    },
+    {
+      test: /reactivation|day 15/,
+      subject: `Still worth a conversation?`,
+      body: `Hi {{lead.name}},\n\nCircling back after giving this some breathing room. If ${offer} is still relevant for {{lead.company}}, I can help you review the next step without a long back-and-forth.\n\nIs this still on your radar?\n\n${unsubscribe}`
+    },
+    {
+      test: /final|last|day 22/,
+      subject: `Last note on ${offer}`,
+      body: `Hi {{lead.name}},\n\nLast note from me on this. I reached out because ${direction}, but I only want to continue if it is actually useful for {{lead.company}}.\n\nReply if you want the next step; otherwise I will close the loop here.\n\n${unsubscribe}`
+    }
+  ];
+  const angle = angles.find((item) => item.test.test(label)) || angles[index % angles.length];
+  return {
+    subject: angle.subject,
+    body: angle.body,
+    html: channelHtml("email", angle.body)
+  };
+}
+
 function ensureChannelDrafts(step) {
   if (!step.channelDrafts) step.channelDrafts = {};
   return step.channelDrafts;
@@ -443,16 +500,19 @@ function renderCampaign(campaign, activities = []) {
   if (!campaign) return;
   state.lastCampaign = campaign;
   state.lastPlanSignature = briefSignature();
-  state.planSteps = (campaign.steps || []).map((step) => ({
-    channel: step.channel,
-    title: step.title,
-    when: step.when,
-    delayMinutes: Number.isFinite(Number(step.delayMinutes)) ? Number(step.delayMinutes) : 0,
-    subject: step.subject || "",
-    body: step.body || "",
-    html: step.html || "",
-    variants: Array.isArray(step.variants) ? step.variants : []
-  }));
+  state.planSteps = (campaign.steps || []).map((step) => {
+    const cleanEmail = step.channel === "email" ? splitEmailSubject(step.body, step.subject || "") : { subject: "", body: step.body || "" };
+    return {
+      channel: step.channel,
+      title: step.title,
+      when: step.when,
+      delayMinutes: Number.isFinite(Number(step.delayMinutes)) ? Number(step.delayMinutes) : 0,
+      subject: step.channel === "email" ? cleanEmail.subject : "",
+      body: cleanEmail.body,
+      html: step.html || (step.channel === "email" ? channelHtml("email", cleanEmail.body) : ""),
+      variants: Array.isArray(step.variants) ? step.variants : []
+    };
+  });
   state.branches = {
     interested: ((campaign.branches && campaign.branches.interested) || []).map(normalizeUiStep),
     declined: ((campaign.branches && campaign.branches.declined) || []).map(normalizeUiStep)
@@ -800,8 +860,10 @@ async function aiGenerateStep(index, button, instructionOverride = "") {
     step.title = result.step.title || step.title;
     step.body = result.step.body || step.body;
     if (step.channel === "email") {
-      step.subject = result.step.subject || step.subject;
-      step.html = result.step.html || step.html;
+      const cleanEmail = splitEmailSubject(step.body, result.step.subject || step.subject);
+      step.subject = cleanEmail.subject || result.step.subject || step.subject;
+      step.body = cleanEmail.body || step.body;
+      step.html = result.step.html || step.html || channelHtml("email", step.body);
     }
     renderTouchMap();
   } catch (error) {
@@ -829,19 +891,24 @@ async function aiFillStepNoPrompt(index, instruction) {
   step.title = result.step.title || step.title;
   step.body = result.step.body || step.body;
   if (step.channel === "email") {
-    step.subject = result.step.subject || step.subject;
-    step.html = result.step.html || step.html;
+    const cleanEmail = splitEmailSubject(step.body, result.step.subject || step.subject);
+    step.subject = cleanEmail.subject || result.step.subject || step.subject;
+    step.body = cleanEmail.body || step.body;
+    step.html = result.step.html || step.html || channelHtml("email", step.body);
   }
   return Boolean(String(step.body || "").trim());
 }
 
 function applyFallbackStepCopy(step, index, previous = {}) {
   step.title = step.title || previous.title || channelTitle(step.channel, index, previous.title || "");
-  step.body = previous.body || channelBody(step.channel);
   if (step.channel === "email") {
-    step.subject = previous.subject || step.subject || channelSubject(step.channel);
-    step.html = previous.html || step.html || channelHtml(step.channel, step.body);
+    const fallback = campaignEmailFallback(step, index);
+    step.subject = step.subject || fallback.subject;
+    step.body = fallback.body;
+    step.html = fallback.html;
+    return;
   }
+  step.body = channelBody(step.channel);
 }
 
 function missingBodySteps() {

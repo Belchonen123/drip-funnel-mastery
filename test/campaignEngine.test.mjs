@@ -17,6 +17,14 @@ describe("buildCampaignFast", () => {
   it("infers tone for premium audiences", () => {
     expect(buildCampaignFast("luxury concierge premium", "", "", 5).tone).toMatch(/polished/);
   });
+
+  it("keeps generated email subjects out of the email body", () => {
+    const c = buildCampaignFast("teach people about investing platform", "local business owners", "investing platform strategy call", 12);
+    const emails = c.steps.filter((step) => step.channel === "email");
+    expect(emails.length).toBeGreaterThan(1);
+    expect(emails.every((step) => step.subject && !/^Subject:/i.test(step.body))).toBe(true);
+    expect(new Set(emails.map((step) => step.subject)).size).toBeGreaterThan(1);
+  });
 });
 
 describe("tryJson", () => {
@@ -58,5 +66,19 @@ describe("normalizeAiCampaign", () => {
     };
     const out = normalizeAiCampaign(candidate, fallback);
     expect(out.steps.slice(0, 3).every((s) => s.delayMinutes === 0)).toBe(true);
+  });
+
+  it("splits AI email Subject lines into the subject field", () => {
+    const candidate = {
+      steps: [
+        { channel: "call", body: "call", delayMinutes: 0 },
+        { channel: "sms", body: "sms", delayMinutes: 0 },
+        { channel: "email", body: "Subject: Custom subject\n\nEmail body", delayMinutes: 0 }
+      ]
+    };
+    const out = normalizeAiCampaign(candidate, fallback);
+    const email = out.steps.find((step) => step.channel === "email");
+    expect(email.subject).toBe("Custom subject");
+    expect(email.body).toBe("Email body");
   });
 });

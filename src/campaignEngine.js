@@ -41,19 +41,36 @@ function has(value) {
   return Boolean(String(value || "").trim());
 }
 
+function splitEmailSubject(body, fallbackSubject = "") {
+  const text = String(body || "").trim();
+  const match = text.match(/^Subject:\s*(.+?)(?:\r?\n){1,2}([\s\S]*)$/i);
+  if (!match) return { subject: fallbackSubject, body: text };
+  return {
+    subject: clean(match[1], fallbackSubject),
+    body: clean(match[2], text)
+  };
+}
+
 function normalizeAiCampaign(candidate, fallback) {
   if (!candidate || typeof candidate !== "object") return fallback;
   const steps = Array.isArray(candidate.steps) ? candidate.steps : [];
   let validSteps = steps
     .filter((step) => step && ["email", "sms", "call"].includes(step.channel))
     .slice(0, 30)
-    .map((step, index) => ({
-      channel: step.channel,
-      title: clean(step.title, `Touch ${index + 1}`),
-      when: clean(step.when, `Day ${index + 1}`),
-      delayMinutes: Number.isFinite(Number(step.delayMinutes)) ? Number(step.delayMinutes) : fallback.steps[index % fallback.steps.length].delayMinutes,
-      body: clean(step.body, fallback.steps[index % fallback.steps.length].body)
-    }));
+    .map((step, index) => {
+      const fallbackStep = fallback.steps[index % fallback.steps.length];
+      const body = clean(step.body, fallbackStep.body);
+      const cleanEmail = step.channel === "email" ? splitEmailSubject(body, step.subject || fallbackStep.subject || "") : { subject: "", body };
+      return {
+        channel: step.channel,
+        title: clean(step.title, `Touch ${index + 1}`),
+        when: clean(step.when, `Day ${index + 1}`),
+        delayMinutes: Number.isFinite(Number(step.delayMinutes)) ? Number(step.delayMinutes) : fallbackStep.delayMinutes,
+        subject: step.channel === "email" ? cleanEmail.subject : "",
+        body: cleanEmail.body,
+        html: step.channel === "email" ? clean(step.html, fallbackStep.html || "") : ""
+      };
+    });
 
   if (validSteps.length < 3) return fallback;
   const firstWave = ["call", "sms", "email"].map((channel) => validSteps.find((step) => step.channel === channel));
@@ -98,7 +115,8 @@ async function buildWithClaude(description, audience, offer, fallback) {
     "The first wave must include a call, an SMS, and an email all with delayMinutes 0.",
     "The call script must ask for or confirm the lead email if missing.",
     "After the immediate first wave, create a timed drip sequence with SMS and email follow-ups generated from the campaign direction.",
-    "steps must include coordinated call, sms, and email touches. Each step needs channel, title, when, delayMinutes, body.",
+    "steps must include coordinated call, sms, and email touches. Each step needs channel, title, when, delayMinutes, body. Email steps must also include subject and html.",
+    "For email steps: put the subject only in the subject key. Do not include a 'Subject:' line in body.",
     "delayMinutes is the number of minutes after campaign launch when that touch should execute. Use 0 for every immediate first-wave touch.",
     "Generate at least 12 steps total (including the first-wave touches). You can generate up to 30 steps.",
     "",
@@ -288,7 +306,9 @@ async function buildCampaign(description, audience, offer) {
         title: "Immediate email opener",
         when: "Launch wave - immediately",
         delayMinutes: 0,
-        body: `Subject: Quick note on ${coreOffer}\n\nHi {{lead.name}}, I am reaching out because ${coreOffer} may help ${targetAudience} ${goal}. I am also following up by phone and text so you can respond wherever is easiest.`
+        subject: `Quick note on ${coreOffer}`,
+        body: `Hi {{lead.name}},\n\nI am reaching out because ${coreOffer} may help ${targetAudience} ${goal}. I am also following up by phone and text so you can respond wherever is easiest.\n\nUnsubscribe: reply STOP and I will close the loop.`,
+        html: ""
       },
       {
         channel: "sms",
@@ -302,14 +322,18 @@ async function buildCampaign(description, audience, offer) {
         title: "Drip email recap",
         when: "Day 2 - morning",
         delayMinutes: 1440,
-        body: emailOne
+        subject: `Following up on ${coreOffer}`,
+        body: emailOne.replace(/^Subject:\s*.+?\n\n/i, ""),
+        html: ""
       },
       {
         channel: "email",
         title: "Close-the-loop follow-up",
         when: "Day 4 - morning",
         delayMinutes: 4320,
-        body: emailTwo
+        subject: "Should I close the loop?",
+        body: emailTwo.replace(/^Subject:\s*.+?\n\n/i, ""),
+        html: ""
       }
     ]
   };
@@ -318,6 +342,33 @@ async function buildCampaign(description, audience, offer) {
     return buildWithClaude(description, audience, offer, fallback);
   }
   return fallback;
+}
+
+function emailSubjectFor(title, coreOffer) {
+  const label = String(title || "").toLowerCase();
+  if (label.includes("close")) return "Should I close the loop?";
+  if (label.includes("value")) return `A useful angle on ${coreOffer}`;
+  if (label.includes("reactivation")) return "Still worth a conversation?";
+  if (label.includes("final")) return `Last note on ${coreOffer}`;
+  return `The short version on ${coreOffer}`;
+}
+
+function emailBodyFor(title, { coreOffer, targetAudience, goal, prompt }) {
+  const label = String(title || "").toLowerCase();
+  const unsubscribe = "Unsubscribe: reply STOP and I will close the loop.";
+  if (label.includes("close")) {
+    return `Hi {{lead.name}},\n\nI do not want to keep chasing if this is not useful. I am checking once more because ${coreOffer} may still be worth reviewing for {{lead.company}}.\n\nShould I send the short breakdown, or close this out for now?\n\n${unsubscribe}`;
+  }
+  if (label.includes("value")) {
+    return `Hi {{lead.name}},\n\nOne useful way to look at this: ${coreOffer} gives ${targetAudience} a cleaner path to decide whether ${goal} is worth a live conversation.\n\nIf you want, reply with one question and I will answer directly.\n\n${unsubscribe}`;
+  }
+  if (label.includes("reactivation")) {
+    return `Hi {{lead.name}},\n\nCircling back after giving this some breathing room. If ${coreOffer} is still relevant for {{lead.company}}, I can help you review the next step without a long back-and-forth.\n\nIs this still on your radar?\n\n${unsubscribe}`;
+  }
+  if (label.includes("final")) {
+    return `Hi {{lead.name}},\n\nLast note from me on this. I reached out because ${prompt}, but I only want to continue if it is actually useful for {{lead.company}}.\n\nReply if you want the next step; otherwise I will close the loop here.\n\n${unsubscribe}`;
+  }
+  return `Hi {{lead.name}},\n\nQuick recap in case my call or text reached you at a bad time: ${coreOffer} is meant to help ${targetAudience} ${goal}.\n\nIf this is relevant for {{lead.company}}, reply with the best next step and I will send the useful details.\n\n${unsubscribe}`;
 }
 
 function buildCampaignFast(description, audience, offer, desiredSteps = 12) {
@@ -350,7 +401,7 @@ function buildCampaignFast(description, audience, offer, desiredSteps = 12) {
     when: "Launch wave - immediately",
     delayMinutes: 0,
     subject: `Quick note on ${coreOffer}`,
-    body: `Subject: Quick note on ${coreOffer}\n\nHi {{lead.name}}, I am reaching out because ${coreOffer} may help ${targetAudience} ${goal}. I am also following up by phone and text so you can respond wherever is easiest.`,
+    body: `Hi {{lead.name}},\n\nI am reaching out because ${coreOffer} may help ${targetAudience} ${goal}. I am also following up by phone and text so you can respond wherever is easiest.\n\nUnsubscribe: reply STOP and I will close the loop.`,
     html: ""
   });
 
@@ -372,9 +423,9 @@ function buildCampaignFast(description, audience, offer, desiredSteps = 12) {
       title: item.title,
       when: item.when,
       delayMinutes: item.delayMinutes,
-      subject: item.channel === "email" ? `Following up on ${coreOffer}` : "",
+      subject: item.channel === "email" ? emailSubjectFor(item.title, coreOffer) : "",
       body: item.channel === "email"
-        ? `Subject: Following up on ${coreOffer}\n\nHi {{lead.name}}, quick follow-up on ${coreOffer}. If you want to ${goal}, reply here and I will send the next step.`
+        ? emailBodyFor(item.title, { coreOffer, targetAudience, goal, prompt })
         : `Hi {{lead.name}}, quick follow-up on ${coreOffer}. Reply here if you want to ${goal}.`,
       html: ""
     });
