@@ -1,6 +1,6 @@
 module.exports = [
   {
-    ignores: ["node_modules/**", "convex/_generated/**", "coverage/**", "data/**"]
+    ignores: ["node_modules/**", ".vercel/**", "convex/_generated/**", "coverage/**", "data/**"]
   },
   {
     files: ["**/*.js"],

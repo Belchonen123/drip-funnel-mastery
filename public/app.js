@@ -26,14 +26,87 @@ function lineBreaks(value) {
   return escapeHtml(value).replaceAll("\n", "<br>");
 }
 
-function extractSubjectFromBody(body) {
-  const first = String(body || "").split("\n")[0] || "";
-  const match = first.match(/^Subject:\s*(.+)$/i);
-  return match ? match[1].trim() : "";
+const CHANNEL_LABELS = {
+  call: "Call",
+  sms: "SMS",
+  email: "Email"
+};
+
+function channelLabel(channel) {
+  return CHANNEL_LABELS[channel] || "Touch";
 }
 
-function stripSubjectLine(body) {
-  return String(body || "").replace(/^Subject:.*?(\r?\n){1,2}/i, "");
+function channelTitle(channel, index, currentTitle = "") {
+  const label = channelLabel(channel);
+  const fallbackNumber = Number.isFinite(Number(index)) ? Number(index) + 1 : "";
+  const match = String(currentTitle || "").match(/^(call|sms|email)\s*(\d+)?\s*[-:]\s*(.+)$/i);
+  if (match) {
+    const number = match[2] || fallbackNumber;
+    return `${label}${number ? ` ${number}` : ""} - ${match[3].trim()}`;
+  }
+  if (/immediate/i.test(currentTitle) && Number(index) < 3) {
+    if (channel === "call") return "Immediate AI discovery call";
+    if (channel === "sms") return "Immediate SMS opener";
+    return "Immediate email opener";
+  }
+  return `${label}${fallbackNumber ? ` ${fallbackNumber}` : ""} - Touch`;
+}
+
+function channelBody(channel) {
+  const brief = currentBrief();
+  const offer = brief.offer.trim() || "the offer";
+  const audience = brief.audience.trim() || "your team";
+  const description = brief.description.trim() || "this campaign";
+
+  if (channel === "call") {
+    return `Call {{lead.name}} from {{lead.company}}. Reference ${offer}, confirm the best email address, ask one discovery question tied to ${description}, and book the next step.`;
+  }
+  if (channel === "sms") {
+    return `Hi {{lead.name}}, quick note on ${offer}. Is this worth a quick look for {{lead.company}}? Reply YES and I will send the short version.`;
+  }
+  return `Hi {{lead.name}},\n\nI am reaching out because ${offer} may help ${audience}. I am also following up by phone and text so you can respond wherever is easiest.\n\nWorth a quick look?`;
+}
+
+function channelSubject(channel) {
+  if (channel !== "email") return "";
+  const offer = currentBrief().offer.trim() || "the offer";
+  return `Quick note on ${offer}`;
+}
+
+function channelHtml(channel, body) {
+  if (channel !== "email") return "";
+  return `<p>${escapeHtml(String(body || "").trim()).replace(/\n{2,}/g, "</p><p>").replace(/\n/g, "<br>")}</p>`;
+}
+
+function ensureChannelDrafts(step) {
+  if (!step.channelDrafts) step.channelDrafts = {};
+  return step.channelDrafts;
+}
+
+function saveChannelDraft(step, channel) {
+  if (!channel) return;
+  ensureChannelDrafts(step)[channel] = {
+    title: step.title || "",
+    body: step.body || "",
+    subject: step.subject || "",
+    html: step.html || ""
+  };
+}
+
+function applyChannelDraft(step, nextChannel, index, previousTitle = "") {
+  const saved = ensureChannelDrafts(step)[nextChannel];
+  if (saved) {
+    step.title = saved.title || channelTitle(nextChannel, index, previousTitle);
+    step.body = saved.body || channelBody(nextChannel);
+    step.subject = nextChannel === "email" ? saved.subject || channelSubject(nextChannel) : "";
+    step.html = nextChannel === "email" ? saved.html || channelHtml(nextChannel, step.body) : "";
+    return;
+  }
+
+  step.title = channelTitle(nextChannel, index, previousTitle);
+  step.body = channelBody(nextChannel);
+  step.subject = channelSubject(nextChannel);
+  step.html = channelHtml(nextChannel, step.body);
 }
 
 function leadTemplate(lead = {}) {
@@ -345,20 +418,13 @@ function bindTouchMap() {
         input.addEventListener("change", () => {
           const nextChannel = input.value;
           const step = state.planSteps[index];
-          step[field] = nextChannel;
+          const previousChannel = step.channel;
+          if (nextChannel === previousChannel) return;
 
-          // Keep content coherent when switching channels.
-          if (nextChannel !== "email") {
-            step.subject = "";
-            step.html = "";
-            step.body = stripSubjectLine(step.body);
-          } else {
-            // Switching into email: if subject is empty but body starts with Subject:, extract it.
-            if (!String(step.subject || "").trim()) {
-              const extracted = extractSubjectFromBody(step.body);
-              if (extracted) step.subject = extracted;
-            }
-          }
+          saveChannelDraft(step, previousChannel);
+          const previousTitle = step.title;
+          step[field] = nextChannel;
+          applyChannelDraft(step, nextChannel, index, previousTitle);
 
           renderTouchMap();
         });
