@@ -834,3 +834,45 @@ button:active {
 .badge-reply  { color: #235c4a; background: #d8efe1; text-transform: none; }
 .crm-card.is-optedout { opacity: 0.7; border-left: 3px solid #b00020; }
 
+/* ----- Modal dialog (replaces native alert/confirm/prompt) ----- */
+.dlg-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(20, 32, 27, 0.45);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: dlg-fade 140ms ease-out;
+}
+.dlg-card {
+  background: var(--panel, #fff);
+  border: 1px solid var(--line, #d9e0dc);
+  border-radius: var(--radius, 10px);
+  box-shadow: 0 30px 80px rgba(20, 32, 27, 0.3);
+  padding: 22px;
+  width: min(480px, 100%);
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  animation: dlg-slide 160ms ease-out;
+}
+.dlg-title { margin: 0 0 8px; font-size: 1.1rem; color: var(--ink, #17201b); }
+.dlg-message { margin: 0 0 14px; color: var(--muted, #657069); line-height: 1.45; }
+.dlg-label { display: block; margin: 6px 0 6px; font-size: 0.85rem; color: var(--muted, #657069); font-weight: 700; }
+.dlg-input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line, #d9e0dc);
+  border-radius: var(--radius-sm, 8px);
+  font-size: 0.95rem;
+  margin-bottom: 14px;
+}
+.dlg-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 12px; }
+.dlg-actions .secondary, .dlg-actions .launch { padding: 10px 18px; font-weight: 700; }
+.dlg-actions .launch.dlg-danger { background: linear-gradient(180deg, #d05848, #b53b2c); color: #fff; border: 0; }
+@keyframes dlg-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes dlg-slide { from { transform: translateY(8px) scale(0.98); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .dlg-overlay, .dlg-card { animation: none; } }
+
