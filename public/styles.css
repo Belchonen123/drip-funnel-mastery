@@ -1089,6 +1089,107 @@ button:active {
   opacity: 0.92;
 }
 
+.activity-callback {
+  border-color: rgba(79, 70, 229, 0.24);
+  background: #eef2ff;
+}
+
+.lead-thread-header,
+.callback-highlight,
+.lead-thread-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+}
+
+.lead-thread-header h3 {
+  margin: 0;
+}
+
+.lead-thread-header p,
+.callback-highlight p {
+  margin: 4px 0 0;
+  color: var(--muted);
+}
+
+.callback-highlight {
+  border: 1px solid rgba(79, 70, 229, 0.22);
+  border-radius: var(--radius);
+  background: #eef2ff;
+  padding: 12px;
+  box-shadow: var(--shadow-xs);
+}
+
+.lead-thread {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: #f8fafc;
+  padding: 12px;
+}
+
+.lead-thread-head {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.thread-entry {
+  display: flex;
+}
+
+.thread-us {
+  justify-content: flex-end;
+}
+
+.thread-lead {
+  justify-content: flex-start;
+}
+
+.thread-system {
+  justify-content: center;
+}
+
+.thread-bubble {
+  width: min(620px, 86%);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  padding: 12px;
+  box-shadow: var(--shadow-xs);
+}
+
+.thread-us .thread-bubble {
+  border-color: rgba(79, 70, 229, 0.18);
+  background: #eef2ff;
+}
+
+.thread-system .thread-bubble {
+  width: min(620px, 94%);
+  background: #f1f5f9;
+  color: var(--muted);
+  text-align: center;
+}
+
+.thread-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.thread-meta strong {
+  color: var(--ink);
+}
+
+.thread-subject {
+  color: var(--blue);
+  font-weight: 700;
+}
+
 .fact-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1199,7 +1300,7 @@ button:active {
 }
 
 .activity-editor {
-  width: min(860px, 100%);
+  width: min(1040px, 100%);
   max-height: calc(100vh - 36px);
   overflow: auto;
   display: grid;

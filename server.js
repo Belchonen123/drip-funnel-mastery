@@ -1440,7 +1440,7 @@ async function handleApi(req, res, url) {
   if (req.method === "POST" && url.pathname === "/api/leads/import-csv") {
     return json(res, 201, await importCsvLeads(await rawBody(req)));
   }
-  if (req.method === "GET" && url.pathname.startsWith("/api/leads/")) {
+  if (req.method === "GET" && url.pathname.startsWith("/api/leads/") && !url.pathname.match(/^\/api\/leads\/[^/]+\/thread$/)) {
     const leadId = decodeURIComponent(url.pathname.split("/").pop());
     const db = await readDb();
     const lead = db.leads.find((item) => item.id === leadId);
@@ -1493,8 +1493,14 @@ async function handleApi(req, res, url) {
     activity.subject = String(payload.subject || "").trim();
     activity.html = String(payload.html || "").trim();
     activity.variants = Array.isArray(payload.variants) ? payload.variants : activity.variants;
-    activity.detail = "Edited by operator.";
-    activity.status = payload.requeue ? "queued" : activity.status;
+    const requestedStatus = String(payload.status || "").trim();
+    if (requestedStatus === "cancelled") {
+      activity.status = "cancelled";
+      activity.detail = "Cancelled by operator.";
+    } else {
+      activity.detail = "Edited by operator.";
+      activity.status = payload.requeue ? "queued" : activity.status;
+    }
     activity.updatedAt = new Date().toISOString();
     await writeDbAndSync(db);
     return json(res, 200, activitySnapshot(activity));
@@ -1810,6 +1816,9 @@ async function handleApi(req, res, url) {
         companySize: lead.companySize || "",
         linkedin: lead.linkedin || "",
         domain: lead.domain || "",
+        enrichedAt: lead.enrichedAt || "",
+        enrichedBy: lead.enrichedBy || "",
+        lastEnrichmentAt: lead.lastEnrichmentAt || "",
         objections: lead.objections || [],
         competitors: lead.competitors || [],
         mentionedTopics: lead.mentionedTopics || [],

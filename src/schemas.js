@@ -91,6 +91,7 @@ const activityUpdateSchema = z.object({
     body: optionalString,
     html: optionalString
   })).optional(),
+  status: optionalString,
   requeue: z.boolean().optional()
 });
 

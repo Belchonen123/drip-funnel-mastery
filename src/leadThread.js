@@ -34,6 +34,8 @@ function direction(activity) {
 }
 
 function normalizedType(activity) {
+  if (activity.provider === "callback") return "callback";
+  if (activity.provider === "callback_log") return "callback_scheduled";
   if (activity.provider === "extractor") return "enrichment";
   if (activity.provider === "ai_responder_log") return "ai_decision";
   if (activity.provider === "ai_responder") return "ai_response";
@@ -59,12 +61,14 @@ function entry(activity) {
     title: activity.title || "",
     body: activity.body || "",
     subject: activity.subject || "",
+    scheduledFor: activity.scheduledFor || "",
     detail: activity.detail || "",
     provider: activity.provider || null,
     providerId: activity.providerId || null,
     campaignId: activity.campaignId || null,
     branch: activity.branch || null,
     variantIndex: typeof activity.variantIndex === "number" ? activity.variantIndex : null,
+    dueAt: activity.dueAt || "",
     at: activity.lastAttemptAt || activity.lastSyncAt || activity.updatedAt || activity.createdAt || ""
   };
   // Call-specific artifacts (populated by syncRetellCallStatuses).

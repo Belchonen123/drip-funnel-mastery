@@ -282,6 +282,26 @@ function compactDate(value) {
   return date.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
+function relativeDate(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  const diff = date.getTime() - Date.now();
+  const abs = Math.abs(diff);
+  const units = [
+    ["day", 24 * 60 * 60 * 1000],
+    ["hour", 60 * 60 * 1000],
+    ["minute", 60 * 1000]
+  ];
+  for (const [unit, size] of units) {
+    if (abs >= size || unit === "minute") {
+      const amount = Math.max(1, Math.round(abs / size));
+      return diff >= 0 ? `in ${amount} ${unit}${amount === 1 ? "" : "s"}` : `${amount} ${unit}${amount === 1 ? "" : "s"} ago`;
+    }
+  }
+  return compactDate(value);
+}
+
 function chipClass(value) {
   const text = String(value || "").toLowerCase();
   if (["hot", "ready", "negotiate", "evaluate"].includes(text)) return "chip-green";
@@ -900,11 +920,20 @@ function activityMarkup(activity) {
   const fullText = String(activity.detail || activity.body || "");
   const excerpt = fullText.slice(0, 220);
   const provider = String(activity.provider || "crm");
-  const isLog = provider === "extractor" || provider === "ai_responder_log";
-  const label = provider === "extractor" ? "Enrichment" : provider === "ai_responder_log" ? "AI responder" : channelLabel(activity.channel);
+  const isLog = provider === "extractor" || provider === "ai_responder_log" || provider === "callback_log";
+  const isCallback = provider === "callback";
+  const label = provider === "extractor"
+    ? "Enrichment"
+    : provider === "ai_responder_log"
+      ? "AI responder"
+      : provider === "callback_log"
+        ? "Callback log"
+        : provider === "callback"
+          ? `Callback scheduled - ${relativeDate(activity.dueAt || activity.createdAt)}`
+          : channelLabel(activity.channel);
   return `
-    <article class="activity activity-${escapeHtml(activity.channel || "crm")} ${isLog ? "activity-log" : ""}" data-activity-id="${escapeHtml(activity.id)}" tabindex="0" title="Edit touch">
-      ${isLog ? `<span class="badge crm">${escapeHtml(label)}</span>` : badge(activity.channel)}
+    <article class="activity activity-${escapeHtml(activity.channel || "crm")} ${isLog ? "activity-log" : ""} ${isCallback ? "activity-callback" : ""}" data-activity-id="${escapeHtml(activity.id)}" tabindex="0" title="Edit touch">
+      ${isLog || isCallback ? `<span class="badge crm">${escapeHtml(label)}</span>` : badge(activity.channel)}
       <div>
         <h3>${escapeHtml(activity.title || "Activity")}</h3>
         <p>${lineBreaks(excerpt)}${fullText.length > 220 ? "..." : ""}</p>
@@ -1240,8 +1269,112 @@ function bindLeadClicks() {
   });
 }
 
+function threadIcon(entry) {
+  if (entry.type === "ai_response" || entry.type === "ai_decision") return "🤖";
+  if (entry.type === "enrichment") return "🔍";
+  if (entry.type === "callback" || entry.type === "callback_scheduled") return "📅";
+  if (entry.channel === "call") return "📞";
+  if (entry.channel === "email") return "✉";
+  if (entry.channel === "sms") return "💬";
+  return "•";
+}
+
+function renderThreadFacts(facts = {}, lead = {}) {
+  const merged = { ...facts, tags: lead.tags || facts.tags || [] };
+  const factKeys = ["title", "timezone", "bestTime", "decisionTimeline", "budget", "location", "industry", "companySize", "linkedin", "domain", "enrichedAt", "enrichedBy", "lastEnrichmentAt", "aiReason", "replySentiment", "repliedAt", "optedOutAt"];
+  const rows = factKeys.filter((key) => merged[key]).map((key) => {
+    const value = key.toLowerCase().includes("at") ? compactDate(merged[key]) : merged[key];
+    return `<div><span>${escapeHtml(titleCase(key))}</span><strong>${escapeHtml(value)}</strong></div>`;
+  }).join("");
+  const listKeys = ["objections", "competitors", "mentionedTopics", "mentionedUrls", "tags"];
+  const lists = listKeys.filter((key) => Array.isArray(merged[key]) && merged[key].length).map((key) => `
+    <div class="fact-chip-row"><strong>${escapeHtml(titleCase(key))}</strong>${merged[key].map((item) => `<span class="chip">${escapeHtml(item)}</span>`).join("")}</div>
+  `).join("");
+  return `
+    <details class="lead-facts" open>
+      <summary>Learned about this lead</summary>
+      ${rows ? `<div class="fact-grid">${rows}</div>` : ""}
+      ${lists}
+      ${!rows && !lists ? `<p>Facts auto-learned from inbound replies will appear here.</p>` : ""}
+    </details>
+  `;
+}
+
+function renderLeadThread(thread = []) {
+  const root = $("#leadThreadPanel");
+  if (!root) return;
+  root.innerHTML = `
+    <div class="lead-thread-head">
+      <strong>Conversation thread</strong>
+      <span>${escapeHtml(thread.length)} entries</span>
+    </div>
+    ${thread.length ? thread.map((entry) => `
+      <article class="thread-entry thread-${escapeHtml(entry.direction || "system")}">
+        <div class="thread-bubble">
+          <div class="thread-meta">
+            <span>${escapeHtml(threadIcon(entry))}</span>
+            <strong>${escapeHtml(entry.title || titleCase(entry.type || entry.status || "Thread entry"))}</strong>
+            <small>${escapeHtml(compactDate(entry.dueAt || entry.at))}</small>
+          </div>
+          ${entry.subject ? `<p class="thread-subject">${escapeHtml(entry.subject)}</p>` : ""}
+          <p>${lineBreaks(entry.body || entry.detail || entry.status || "")}</p>
+          <div class="metric-row">
+            <span class="chip">${escapeHtml(titleCase(entry.type || entry.status || ""))}</span>
+            ${entry.campaignName ? `<span class="chip">${escapeHtml(entry.campaignName)}</span>` : ""}
+            ${entry.branch ? `<span class="chip chip-indigo">${escapeHtml(titleCase(entry.branch))} branch</span>` : ""}
+            ${entry.variantIndex !== null && entry.variantIndex !== undefined ? `<span class="chip">Variant ${escapeHtml(Number(entry.variantIndex) + 1)}</span>` : ""}
+          </div>
+        </div>
+      </article>
+    `).join("") : `<div class="empty-state compact-empty"><span>No conversation activity for this lead yet.</span></div>`}
+  `;
+}
+
+function renderUpcomingCallback(lead, thread = []) {
+  const root = $("#leadUpcomingCallback");
+  if (!root) return;
+  const callback = thread
+    .filter((entry) => (entry.provider === "callback" || entry.type === "callback") && entry.status === "queued" && entry.dueAt)
+    .sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime())[0];
+  if (!callback) {
+    root.classList.add("hidden");
+    root.innerHTML = "";
+    return;
+  }
+  root.classList.remove("hidden");
+  root.innerHTML = `
+    <div>
+      <strong>Callback to ${escapeHtml(lead.name || "lead")} at ${escapeHtml(compactDate(callback.dueAt))}</strong>
+      <p>Lead-requested call, ${escapeHtml(relativeDate(callback.dueAt))}. ${escapeHtml(callback.detail || "")}</p>
+    </div>
+    <button class="secondary mini danger-soft" type="button" data-callback-cancel="${escapeHtml(callback.id)}">Cancel callback</button>
+  `;
+  root.querySelector("[data-callback-cancel]")?.addEventListener("click", async (event) => {
+    const activityId = event.currentTarget.dataset.callbackCancel;
+    const confirmed = await confirmAction("Cancel this lead-requested callback?", { title: "Cancel callback?", confirmLabel: "Cancel callback", danger: true });
+    if (!confirmed) return;
+    await api(`/api/activities/${encodeURIComponent(activityId)}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        title: callback.title,
+        scheduledFor: callback.scheduledFor || "cancelled",
+        subject: callback.subject || "",
+        body: callback.body || "",
+        html: "",
+        status: "cancelled"
+      })
+    });
+    await refreshCrm({ skipAuthPrompt: true });
+    await openLeadEditor(lead.id);
+    toast("Callback cancelled.", "success");
+  });
+}
+
 async function openLeadEditor(leadId) {
-  const lead = await api(`/api/leads/${encodeURIComponent(leadId)}`);
+  const detail = await api(`/api/leads/${encodeURIComponent(leadId)}/thread`);
+  const lead = detail.lead || {};
+  const facts = detail.facts || {};
+  const thread = Array.isArray(detail.thread) ? detail.thread : [];
   $("#leadEditorId").value = lead.id;
   $("#leadEditorName").value = lead.name || "";
   $("#leadEditorCompany").value = lead.company || "";
@@ -1256,29 +1389,25 @@ async function openLeadEditor(leadId) {
   $("#leadEditorNotes").value = lead.notes || "";
   const intel = $("#leadIntelPanel");
   if (intel) {
-    const enrichment = [lead.title, lead.industry, lead.companySize, lead.linkedin ? `<a href="${escapeHtml(lead.linkedin)}" target="_blank" rel="noopener">LinkedIn</a>` : ""].filter(Boolean).join(" / ");
-    const factKeys = ["title", "timezone", "bestTime", "decisionTimeline", "budget", "location", "industry", "companySize", "linkedin", "domain", "enrichedAt", "enrichedBy", "lastEnrichmentAt"];
-    const facts = factKeys.filter((key) => lead[key]).map((key) => `<div><span>${escapeHtml(titleCase(key))}</span><strong>${key.toLowerCase().includes("at") ? escapeHtml(compactDate(lead[key])) : escapeHtml(lead[key])}</strong></div>`).join("");
-    const listKeys = ["objections", "competitors", "mentionedTopics", "mentionedUrls", "tags"];
-    const lists = listKeys.filter((key) => Array.isArray(lead[key]) && lead[key].length).map((key) => `
-      <div class="fact-chip-row"><strong>${escapeHtml(titleCase(key))}</strong>${lead[key].map((item) => `<span class="chip">${escapeHtml(item)}</span>`).join("")}</div>
-    `).join("");
     intel.innerHTML = `
-      <div class="metric-row">
-        ${aiChips(lead)}
-        <span class="chip">Confidence ${escapeHtml(Math.round(Number(lead.aiConfidence || 0) * 100))}%</span>
-        ${lead.optedOut ? `<span class="chip chip-red">Opted out</span>` : ""}
+      <div class="lead-thread-header">
+        <div>
+          <h3>${escapeHtml(lead.name || "Lead")}</h3>
+          <p>${escapeHtml([lead.company, lead.email, lead.phone].filter(Boolean).join(" / ") || "No contact details")}</p>
+        </div>
+        <div class="metric-row">
+          <span class="score-cell">${escapeHtml(facts.score || lead.score || 0)}</span>
+          ${facts.aiStage ? `<span class="chip ${chipClass(facts.aiStage)}" title="${escapeHtml(facts.aiReason || "")}">${escapeHtml(titleCase(facts.aiStage))}</span>` : ""}
+          ${facts.aiIntent ? `<span class="chip ${chipClass(facts.aiIntent)}" title="Confidence ${escapeHtml(Math.round(Number(facts.aiConfidence || 0) * 100))}%">${escapeHtml(titleCase(facts.aiIntent))}</span>` : ""}
+          ${facts.optedOut ? `<span class="chip chip-red">Opted out</span>` : ""}
+        </div>
       </div>
-      ${lead.aiReason ? `<p><strong>AI reason:</strong> ${escapeHtml(lead.aiReason)}</p>` : `<p>No AI reason yet. Refresh AI score after a reply lands.</p>`}
-      ${enrichment ? `<p><strong>Enrichment:</strong> ${enrichment}${lead.enrichedAt ? ` / ${escapeHtml(compactDate(lead.enrichedAt))}` : ""}</p>` : `<p>Clearbit enrichment has not added firmographic data for this lead yet.</p>`}
-      <details class="lead-facts" open>
-        <summary>Learned about this lead</summary>
-        ${facts ? `<div class="fact-grid">${facts}</div>` : ""}
-        ${lists || ""}
-        ${!facts && !lists ? `<p>Facts auto-learned from inbound replies will appear here.</p>` : ""}
-      </details>
+      ${facts.aiReason ? `<p><strong>AI reason:</strong> ${escapeHtml(facts.aiReason)}</p>` : `<p>No AI reason yet. Refresh AI score after a reply lands.</p>`}
+      ${renderThreadFacts(facts, lead)}
     `;
   }
+  renderUpcomingCallback(lead, thread);
+  renderLeadThread(thread);
   $("#leadModal").classList.remove("hidden");
 }
 
@@ -1804,7 +1933,7 @@ function connectLiveUpdates() {
       refreshCrm({ skipAuthPrompt: true }).catch(() => {});
     }, 400);
   };
-  for (const eventName of ["reply.received", "campaign.launched", "campaign.paused", "campaign.resumed", "campaign.agent_updated", "queue.tick", "leads.imported"]) {
+  for (const eventName of ["reply.received", "callback.scheduled", "campaign.launched", "campaign.paused", "campaign.resumed", "campaign.agent_updated", "queue.tick", "leads.imported"]) {
     _sseSource.addEventListener(eventName, (event) => {
       try {
         const payload = JSON.parse(event.data);
@@ -1812,6 +1941,8 @@ function connectLiveUpdates() {
           const intent = payload.payload.intent;
           if (intent === "interested") toast("Hot reply received", "success");
           else if (intent === "opt_out") toast("Lead opted out", "info");
+        } else if (eventName === "callback.scheduled") {
+          toast("Lead-requested callback scheduled", "success");
         }
       } catch { /* ignore */ }
       scheduleRefresh();
