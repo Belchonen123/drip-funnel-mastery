@@ -15,6 +15,7 @@ module.exports = [
         require: "readonly",
         module: "readonly",
         setInterval: "readonly",
+        clearInterval: "readonly",
         setTimeout: "readonly",
         clearTimeout: "readonly",
         AbortController: "readonly",
@@ -54,7 +55,8 @@ module.exports = [
         navigator: "readonly",
         sessionStorage: "readonly",
         Blob: "readonly",
-        URL: "readonly"
+        URL: "readonly",
+        EventSource: "readonly"
       }
     },
     rules: {

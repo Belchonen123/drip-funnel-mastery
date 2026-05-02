@@ -1051,6 +1051,40 @@ function applyTemplate(templateId) {
   $("#togglePlanEdit").textContent = "Done editing";
 }
 
+// Real-time updates via Server-Sent Events. Refreshes the CRM whenever the
+// server pushes a relevant event. Falls back silently if EventSource is
+// unsupported or the connection drops (the browser auto-reconnects every 5s
+// per the server's `retry:` directive).
+let _sseSource = null;
+let _sseRefreshTimer = null;
+function connectLiveUpdates() {
+  if (_sseSource || typeof EventSource === "undefined") return;
+  try {
+    _sseSource = new EventSource("/api/events");
+  } catch { return; }
+  const scheduleRefresh = () => {
+    clearTimeout(_sseRefreshTimer);
+    // Coalesce bursts (e.g. many queue ticks in a second) into one refresh.
+    _sseRefreshTimer = setTimeout(() => {
+      refreshCrm({ skipAuthPrompt: true }).catch(() => {});
+    }, 400);
+  };
+  for (const eventName of ["reply.received", "campaign.launched", "queue.tick", "leads.imported"]) {
+    _sseSource.addEventListener(eventName, (event) => {
+      try {
+        const payload = JSON.parse(event.data);
+        if (eventName === "reply.received" && payload && payload.payload) {
+          const intent = payload.payload.intent;
+          if (intent === "interested") toast("Hot reply received", "success");
+          else if (intent === "opt_out") toast("Lead opted out", "info");
+        }
+      } catch { /* ignore */ }
+      scheduleRefresh();
+    });
+  }
+  _sseSource.onerror = () => { /* EventSource auto-reconnects */ };
+}
+
 async function boot() {
   addLead();
   const health = await api("/api/health");
@@ -1061,6 +1095,7 @@ async function boot() {
     loadSettings({ skipAuthPrompt: true }),
     loadTemplates({ skipAuthPrompt: true })
   ]);
+  connectLiveUpdates();
   setLeadMode("bulk");
 }
 

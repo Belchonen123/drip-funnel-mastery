@@ -13,7 +13,10 @@ const { applyVariant } = require("./src/variants");
 const { computeLeadScore, rescoreAll } = require("./src/scoring");
 const { emitEvent } = require("./src/outbox");
 const { validate, schemas } = require("./src/schemas");
-const { enqueueBranch } = require("./src/branching");
+const { enqueueBranch, findCampaignForLead } = require("./src/branching");
+const sse = require("./src/events");
+const aiResponder = require("./src/aiResponder");
+const enrichment = require("./src/enrichment");
 
 const PORT = Number(process.env.PORT || 4177);
 const ROOT = __dirname;
@@ -31,7 +34,8 @@ const PUBLIC_API_PATHS = new Set([
   "/api/retell-webhook",
   "/api/sms-webhook/twilio",
   "/api/sms-webhook/telnyx",
-  "/api/email-webhook/sendgrid"
+  "/api/email-webhook/sendgrid",
+  "/api/events"
 ]);
 const PUBLIC_API_ROUTES = new Set([
   "POST /api/campaigns/preview",
@@ -553,13 +557,56 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
     const branchResult = enqueueBranch(db, lead, classification.intent);
     branchEnqueued = branchResult.enqueued;
     if (branchEnqueued > 0) {
-      // Override the "paused for human" stage if the branch is taking over.
       lead.nextAction = `Branch '${branchResult.branchName}' running (${branchEnqueued} touches)`;
+    }
+  }
+
+  // Multi-turn AI auto-responder: only on "unknown" intents, only if enabled.
+  // Branching already handled the structured intents above.
+  let aiAction = "skipped";
+  if (lead && classification.intent === "unknown" && (channel === "sms" || channel === "email")) {
+    try {
+      const campaign = findCampaignForLead(db, lead);
+      const aiResult = await aiResponder.maybeRespond({
+        db, lead, campaign, channel, replyText: text, sendSms, sendEmail
+      });
+      aiAction = aiResult.action;
+      if (aiResult.action === "send" && aiResult.message) {
+        db.activities.unshift({
+          id: id("act"),
+          campaignId: campaign ? campaign.id : null,
+          leadId: lead.id,
+          channel,
+          title: "AI auto-response",
+          body: aiResult.message,
+          scheduledFor: "auto",
+          status: aiResult.sendStatus || "sent",
+          provider: "ai_responder",
+          providerId: aiResult.providerId || null,
+          detail: `AI replied. ${aiResult.reason || ""}`.trim(),
+          createdAt: new Date().toISOString()
+        });
+        lead.nextAction = "AI conversation in progress - monitor";
+      } else if (aiResult.action === "handoff") {
+        lead.nextAction = `AI handoff: ${aiResult.reason || "see timeline"}`;
+      }
+    } catch (error) {
+      console.error("ai responder failed", error.message);
     }
   }
 
   // Re-score the lead from updated activity log.
   if (lead) lead.score = computeLeadScore(lead, db.activities);
+
+  // Real-time push for any connected UIs.
+  sse.broadcast("reply.received", {
+    leadId: lead ? lead.id : null,
+    intent: classification.intent,
+    channel,
+    pausedCount,
+    branchEnqueued,
+    aiAction
+  });
 
   // Outbound webhook for integrators.
   if (lead) {
@@ -577,7 +624,7 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
     }).catch(() => {});
   }
 
-  return { classification, pausedCount, branchEnqueued };
+  return { classification, pausedCount, branchEnqueued, aiAction };
 }
 
 function verifyRetellSignature(req, rawBuf) {
@@ -1003,6 +1050,7 @@ async function orchestrateCampaign(payload) {
   db.campaigns.unshift(campaignRecord);
   db.activities.unshift(...activities);
   await writeDbAndSync(db);
+  sse.broadcast("campaign.launched", { campaignId: campaignRecord.id, leads: leads.length, activities: activities.length });
 
   return {
     campaign: campaignRecord,
@@ -1078,6 +1126,15 @@ async function startSingleCall(payload) {
 async function importCsvLeads(csvText) {
   const db = await readDb();
   const parsed = csvRowsToLeads(parseCsv(csvText));
+
+  // Optional enrichment pass before write. Best-effort, swallows failures.
+  let enrichResult = { enabled: false, enriched: 0 };
+  try {
+    enrichResult = await enrichment.enrichLeads(parsed);
+  } catch (error) {
+    console.error("enrichment failed", error.message);
+  }
+
   let inserted = 0;
   let updated = 0;
   for (const lead of parsed) {
@@ -1091,10 +1148,14 @@ async function importCsvLeads(csvText) {
     }
   }
   await writeDbAndSync(db);
-  return { imported: parsed.length, inserted, updated, leads: parsed };
+  sse.broadcast("leads.imported", { imported: parsed.length, inserted, updated, enriched: enrichResult.enriched });
+  return { imported: parsed.length, inserted, updated, enriched: enrichResult.enriched, enrichmentEnabled: enrichResult.enabled, leads: parsed };
 }
 
 async function handleApi(req, res, url) {
+  if (req.method === "GET" && url.pathname === "/api/events") {
+    return sse.attach(res, req);
+  }
   if (req.method === "GET" && url.pathname === "/api/health") {
     return json(res, 200, {
       ok: true,
@@ -1456,6 +1517,7 @@ async function queueTick() {
       await writeDb(db);
     }
     lastQueueTick = { ranAt: new Date().toISOString(), processed, syncedCalls, error: "" };
+    if (processed || syncedCalls) sse.broadcast("queue.tick", { processed, syncedCalls });
   } catch (error) {
     lastQueueTick = { ranAt: new Date().toISOString(), processed: 0, syncedCalls: 0, error: error.message || "Queue error" };
     console.error("Queue processing failed", error.message);
