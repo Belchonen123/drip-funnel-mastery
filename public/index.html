@@ -101,20 +101,100 @@
               <button class="secondary" type="button" id="aiScoreAll">AI score all</button>
             </div>
           </div>
-          <div class="table-toolbar">
-            <label>
-              Search
-              <input id="leadSearch" placeholder="Name, email, company">
-            </label>
-            <label>
-              Stage
-              <select id="leadStageFilter">
-                <option value="">All stages</option>
-              </select>
-            </label>
-          </div>
-          <div class="panel table-panel">
-            <div id="crmLeads" class="crm-list data-table-wrap"></div>
+          <div class="leads-layout">
+            <aside class="panel segment-panel">
+              <div class="panel-head">
+                <h3>Segments</h3>
+                <button class="text-button" type="button" id="refreshSegments">Refresh</button>
+              </div>
+              <div id="segmentList" class="segment-list"></div>
+            </aside>
+            <div class="leads-main">
+              <div class="table-toolbar lead-filter-bar">
+                <label>
+                  Search
+                  <input id="leadSearch" placeholder="Name, email, company">
+                </label>
+                <label>
+                  Stage
+                  <select id="leadStageFilter">
+                    <option value="">All stages</option>
+                  </select>
+                </label>
+                <label>
+                  AI stage
+                  <select id="leadAiStageFilter">
+                    <option value="">Any</option>
+                    <option value="cold">Cold</option>
+                    <option value="warming">Warming</option>
+                    <option value="hot">Hot</option>
+                    <option value="ready">Ready</option>
+                    <option value="cooling">Cooling</option>
+                  </select>
+                </label>
+                <label>
+                  AI intent
+                  <select id="leadAiIntentFilter">
+                    <option value="">Any</option>
+                    <option value="explore">Explore</option>
+                    <option value="evaluate">Evaluate</option>
+                    <option value="negotiate">Negotiate</option>
+                    <option value="stalled">Stalled</option>
+                    <option value="unknown">Unknown</option>
+                  </select>
+                </label>
+                <label>
+                  Min score
+                  <input id="leadScoreMin" type="number" min="0" max="100" placeholder="0">
+                </label>
+                <label>
+                  Max score
+                  <input id="leadScoreMax" type="number" min="0" max="100" placeholder="100">
+                </label>
+                <label>
+                  Industry
+                  <input id="leadIndustryFilter" placeholder="SaaS, home care">
+                </label>
+                <label>
+                  Tags
+                  <input id="leadTagsFilter" placeholder="vip, buyer">
+                </label>
+                <label>
+                  Replied
+                  <select id="leadHasReplied">
+                    <option value="">Any</option>
+                    <option value="true">Has replied</option>
+                    <option value="false">No reply</option>
+                  </select>
+                </label>
+                <label>
+                  Contactable
+                  <select id="leadContactFilter">
+                    <option value="">Any</option>
+                    <option value="email">Has email</option>
+                    <option value="phone">Has phone</option>
+                  </select>
+                </label>
+                <div class="toolbar lead-filter-actions">
+                  <button class="secondary mini" type="button" id="runLeadSearch">Apply</button>
+                  <button class="secondary mini" type="button" id="clearLeadFilters">Clear</button>
+                  <button class="secondary mini" type="button" id="saveSegment">Save segment</button>
+                </div>
+                <p class="setup-note" id="leadSearchSummary">Showing CRM leads. Add filters to search the full lead intelligence index.</p>
+              </div>
+              <div class="bulk-toolbar hidden" id="leadBulkToolbar">
+                <strong><span id="bulkSelectedCount">0</span> selected</strong>
+                <button class="secondary mini" type="button" data-bulk-action="tag">Tag</button>
+                <button class="secondary mini" type="button" data-bulk-action="score">Set score</button>
+                <button class="secondary mini danger-soft" type="button" data-bulk-action="optout">Opt out</button>
+                <button class="secondary mini danger-soft" type="button" data-bulk-action="delete">Delete</button>
+                <button class="secondary mini" type="button" data-bulk-action="stage">Set stage</button>
+                <button class="secondary mini" type="button" id="clearBulkSelection">Cancel</button>
+              </div>
+              <div class="panel table-panel">
+                <div id="crmLeads" class="crm-list data-table-wrap"></div>
+              </div>
+            </div>
           </div>
           <div class="panel suppression-panel">
             <div class="panel-head">
@@ -201,6 +281,7 @@
                   <button class="secondary mini" type="button" id="clearLeads">Clear</button>
                   <p class="setup-note" id="csvImportNote">CSV headers supported: name, company, email, phone. Upload only stages leads here. Nothing sends until you click Launch.</p>
                 </div>
+                <div id="csvMergePanel" class="csv-merge-panel hidden"></div>
                 <div class="lead-list" id="leadList"></div>
               </div>
 
@@ -211,6 +292,7 @@
 
               <div class="action-row action-row-top builder-actions">
                 <button class="secondary" type="button" id="previewCampaign" title="Generates your Touch map (call/SMS/email steps + timing) from the campaign prompt. No messages are sent until you launch.">Generate plan</button>
+                <button class="secondary" type="button" id="generateFromUrl" title="Generate a campaign from a product or offer page">Generate from URL</button>
                 <button class="secondary" type="button" id="jumpToPlan" title="Scroll to Touch map">Review Touch map</button>
               </div>
               <button class="launch launch-wide" type="button" id="launchCampaignTop">
@@ -231,6 +313,7 @@
                   <span>CRM</span>
                 </div>
                 <div id="builderCampaignControls" class="campaign-control-list compact-controls"></div>
+                <div id="agentResolutionPanel" class="agent-resolution-panel"></div>
               </div>
 
               <div class="panel recommendation-panel">
@@ -239,6 +322,13 @@
                   <button class="text-button" type="button" id="refreshRecommendations">Refresh</button>
                 </div>
                 <div id="recommendationsPanel" class="recommendations-empty">Launch or load a campaign to see performance recommendations.</div>
+              </div>
+              <div class="panel template-panel">
+                <div class="panel-head">
+                  <h3>Templates</h3>
+                  <button class="text-button" type="button" id="refreshCampaignTemplates">Refresh</button>
+                </div>
+                <div id="campaignTemplatesGallery" class="template-gallery"></div>
               </div>
             </div>
           </div>

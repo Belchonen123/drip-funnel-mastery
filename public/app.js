@@ -5,6 +5,7 @@ const state = {
   planSteps: [],
   planEditMode: false,
   templates: [],
+  campaignTemplates: [],
   leadMode: "bulk",
   activityCursor: 0,
   activityNextCursor: 0,
@@ -14,6 +15,11 @@ const state = {
   currentView: "builder",
   leadSearch: "",
   leadStageFilter: "",
+  leadSearchResults: null,
+  leadSearchTotal: 0,
+  selectedLeadIds: new Set(),
+  segments: [],
+  activeSegmentId: "",
   leadSortDesc: true,
   dnc: [],
   invalidStepIndex: -1,
@@ -318,6 +324,79 @@ function importLeads(leads) {
   for (const lead of byKey.values()) addLead(lead);
   if (!$("#leadList").children.length) addLead();
   $("#csvImportNote").textContent = `Imported ${leads.length} rows. ${byKey.size} unique leads are staged. Nothing sends until Launch (then each lead gets queued touches and the server runs the drip in the background).`;
+}
+
+function splitPills(value) {
+  return String(value || "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function leadSearchPayload() {
+  const payload = { limit: 50, offset: 0 };
+  const q = ($("#leadSearch")?.value || "").trim();
+  const stage = $("#leadStageFilter")?.value || "";
+  const aiStage = $("#leadAiStageFilter")?.value || "";
+  const aiIntent = $("#leadAiIntentFilter")?.value || "";
+  const scoreMin = $("#leadScoreMin")?.value;
+  const scoreMax = $("#leadScoreMax")?.value;
+  const industry = ($("#leadIndustryFilter")?.value || "").trim();
+  const tags = splitPills($("#leadTagsFilter")?.value || "");
+  const replied = $("#leadHasReplied")?.value || "";
+  const contact = $("#leadContactFilter")?.value || "";
+  if (q) payload.q = q;
+  if (stage) payload.stages = [stage];
+  if (aiStage) payload.aiStages = [aiStage];
+  if (aiIntent) payload.aiIntents = [aiIntent];
+  if (scoreMin || scoreMax) payload.score = {
+    min: scoreMin ? Number(scoreMin) : 0,
+    max: scoreMax ? Number(scoreMax) : 100
+  };
+  if (industry) payload.industry = industry;
+  if (tags.length) payload.tags = tags;
+  if (replied) payload.hasReplied = replied === "true";
+  if (contact === "email") payload.hasEmail = true;
+  if (contact === "phone") payload.hasPhone = true;
+  return payload;
+}
+
+function hasActiveLeadFilters() {
+  const payload = leadSearchPayload();
+  return Object.keys(payload).some((key) => !["limit", "offset"].includes(key));
+}
+
+async function runLeadSearch() {
+  const payload = leadSearchPayload();
+  if (!hasActiveLeadFilters()) {
+    state.leadSearchResults = null;
+    state.leadSearchTotal = 0;
+    state.activeSegmentId = "";
+    renderLeadsTable(state.crmDb.leads || []);
+    return;
+  }
+  const result = await api("/api/leads/search", {
+    method: "POST",
+    body: JSON.stringify(payload),
+    skipAuthPrompt: true
+  });
+  state.leadSearchResults = Array.isArray(result.items) ? result.items : [];
+  state.leadSearchTotal = Number(result.total || state.leadSearchResults.length);
+  state.selectedLeadIds.clear();
+  renderLeadsTable(state.crmDb.leads || []);
+}
+
+function clearLeadFilters() {
+  for (const id of ["leadSearch", "leadStageFilter", "leadAiStageFilter", "leadAiIntentFilter", "leadScoreMin", "leadScoreMax", "leadIndustryFilter", "leadTagsFilter", "leadHasReplied", "leadContactFilter"]) {
+    const input = document.getElementById(id);
+    if (input) input.value = "";
+  }
+  state.leadSearch = "";
+  state.leadStageFilter = "";
+  state.leadSearchResults = null;
+  state.leadSearchTotal = 0;
+  state.activeSegmentId = "";
+  renderLeadsTable(state.crmDb.leads || []);
 }
 
 function badge(channel) {
@@ -1317,6 +1396,7 @@ function renderCampaignControls() {
       <div class="toolbar">
         ${actionButton}
         <button class="secondary mini" type="button" data-campaign-action="agent" data-campaign-id="${escapeHtml(campaign.id)}">Change agent</button>
+        <button class="secondary mini" type="button" data-campaign-action="template" data-campaign-id="${escapeHtml(campaign.id)}">Save template</button>
       </div>
     </article>
   `;
@@ -1331,6 +1411,7 @@ function renderCampaignControls() {
   if (builderRoot) {
     builderRoot.innerHTML = campaigns[0] ? campaignCard(campaigns[0]) : "";
     bindCampaignControlButtons(builderRoot);
+    renderAgentResolution(campaigns[0] && campaigns[0].id);
   }
 }
 
@@ -1355,9 +1436,52 @@ function bindCampaignControlButtons(root = document) {
         await api(`/api/campaigns/${encodeURIComponent(campaignId)}/agent`, { method: "PATCH", body: JSON.stringify({ retellAgentId }) });
         await refreshCrm({ skipAuthPrompt: true });
         toast("Campaign agent updated.", "success");
+        return;
+      }
+      if (action === "template") {
+        const name = await promptInput("Template name", { title: "Save campaign as template", placeholder: "Winning sequence" });
+        if (name === false || !String(name).trim()) return;
+        await api("/api/campaign-templates", {
+          method: "POST",
+          body: JSON.stringify({ fromCampaignId: campaignId, name: String(name).trim() }),
+          skipAuthPrompt: true
+        });
+        await loadCampaignTemplates();
+        toast("Campaign template saved.", "success");
       }
     });
   });
+}
+
+async function renderAgentResolution(campaignId) {
+  const root = $("#agentResolutionPanel");
+  if (!root) return;
+  if (!campaignId) {
+    root.innerHTML = "";
+    return;
+  }
+  root.innerHTML = `<div class="recommendations-empty compact-empty">Checking agent routing...</div>`;
+  try {
+    const data = await api(`/api/calls/agent-resolution?campaignId=${encodeURIComponent(campaignId)}`, { skipAuthPrompt: true });
+    const source = data.source || "";
+    const sourceClass = source === "campaign" ? "chip-green" : source === "env" ? "chip-amber" : "chip-red";
+    root.innerHTML = `
+      <article class="agent-resolution-card">
+        <div class="panel-head compact-head">
+          <h3>Agent resolution</h3>
+          <span class="chip ${sourceClass}">${escapeHtml(source || "unknown")}</span>
+        </div>
+        <div class="fact-grid compact-facts">
+          <div><span>Will use</span><strong>${escapeHtml(data.wouldUse || "phone-number default")}</strong></div>
+          <div><span>Campaign</span><strong>${escapeHtml(data.campaignAgent || "none")}</strong></div>
+          <div><span>Env default</span><strong>${escapeHtml(data.envAgent || "none")}</strong></div>
+        </div>
+        <p>${escapeHtml(data.note || "")}</p>
+      </article>
+    `;
+  } catch (error) {
+    root.innerHTML = `<div class="recommendations-empty">Agent resolution unavailable: ${escapeHtml(error.message)}</div>`;
+  }
 }
 
 async function loadAnalytics() {
@@ -1368,6 +1492,11 @@ async function loadAnalytics() {
 }
 
 function filteredLeads(leads) {
+  if (Array.isArray(state.leadSearchResults)) {
+    return state.leadSearchResults.slice().sort((a, b) => state.leadSortDesc
+      ? Number(b.score || 0) - Number(a.score || 0)
+      : Number(a.score || 0) - Number(b.score || 0));
+  }
   const query = state.leadSearch.trim().toLowerCase();
   return leads.filter((lead) => {
     const matchesText = !query || [lead.name, lead.email, lead.company, lead.phone]
@@ -1394,8 +1523,17 @@ function renderLeadsTable(leads) {
   const root = $("#crmLeads");
   if (!root) return;
   renderLeadStageOptions(leads);
-  const rows = filteredLeads(leads).map((lead) => `
+  const visibleLeads = filteredLeads(leads);
+  const summary = $("#leadSearchSummary");
+  if (summary) {
+    summary.textContent = Array.isArray(state.leadSearchResults)
+      ? `Showing ${visibleLeads.length} of ${state.leadSearchTotal} matching leads${state.activeSegmentId ? " from saved segment" : ""}.`
+      : `Showing ${visibleLeads.length} CRM leads. Add filters to search the full lead intelligence index.`;
+  }
+  renderBulkToolbar();
+  const rows = visibleLeads.map((lead) => `
     <tr data-lead-id="${escapeHtml(lead.id)}" tabindex="0">
+      <td><input type="checkbox" data-lead-select="${escapeHtml(lead.id)}" ${state.selectedLeadIds.has(lead.id) ? "checked" : ""} aria-label="Select ${escapeHtml(lead.name || "lead")}"></td>
       <td><div class="lead-main"><strong>${escapeHtml(lead.name || "Unnamed lead")}</strong><span>${escapeHtml(lead.company || "No company")} / ${escapeHtml(lead.email || "No email")}</span></div></td>
       <td><span class="stage-pill">${escapeHtml(lead.stage || "New")}</span></td>
       <td>${aiChips(lead)}</td>
@@ -1410,6 +1548,7 @@ function renderLeadsTable(leads) {
     <table class="data-table leads-table">
       <thead>
         <tr>
+          <th><input type="checkbox" data-select-all-leads aria-label="Select all visible leads"></th>
           <th>Lead</th><th>Stage</th><th>AI stage</th><th>AI intent</th>
           <th><button class="text-button" type="button" data-sort-score>Score ${state.leadSortDesc ? "down" : "up"}</button></th>
           <th>Next action</th><th>Tags</th><th>AI</th>
@@ -1471,6 +1610,113 @@ function renderDncList(list = state.dnc) {
   `).join("") : `<div class="empty-state compact-empty"><span>No suppressed leads.</span></div>`;
 }
 
+function renderBulkToolbar() {
+  const toolbar = $("#leadBulkToolbar");
+  const count = $("#bulkSelectedCount");
+  if (!toolbar || !count) return;
+  const selectedCount = state.selectedLeadIds.size;
+  toolbar.classList.toggle("hidden", selectedCount === 0);
+  count.textContent = String(selectedCount);
+}
+
+async function runBulkLeadAction(action) {
+  const leadIds = Array.from(state.selectedLeadIds);
+  if (!leadIds.length) return;
+  let value = "";
+  if (action === "tag") value = await promptInput("Tag to add to selected leads", { title: "Bulk tag", placeholder: "vip" });
+  if (action === "score") value = Number(await promptInput("Score to set for selected leads", { title: "Set score", placeholder: "80" }));
+  if (action === "stage") value = await promptInput("Stage to set for selected leads", { title: "Set stage", placeholder: "Hot lead" });
+  if (["tag", "score", "stage"].includes(action) && (value === false || value === "" || Number.isNaN(value))) return;
+  if (action === "optout" || action === "delete") {
+    const confirmed = await confirmAction(`${titleCase(action)} ${leadIds.length} selected leads?`, { title: `Bulk ${action}`, confirmLabel: titleCase(action), danger: true });
+    if (!confirmed) return;
+  }
+  const result = await api("/api/leads/bulk", {
+    method: "POST",
+    body: JSON.stringify({ leadIds, action, value }),
+    skipAuthPrompt: true
+  });
+  state.selectedLeadIds.clear();
+  await refreshCrm({ skipAuthPrompt: true });
+  toast(`Bulk action applied to ${result.applied || 0}. Skipped ${result.skipped || 0}.`, result.errors && result.errors.length ? "error" : "success");
+}
+
+function renderSegments() {
+  const root = $("#segmentList");
+  if (!root) return;
+  root.innerHTML = state.segments.length ? state.segments.map((segment) => `
+    <article class="segment-row ${segment.id === state.activeSegmentId ? "is-active" : ""}">
+      <button type="button" data-segment-id="${escapeHtml(segment.id)}">
+        <strong>${escapeHtml(segment.name || "Segment")}</strong>
+        <span>${escapeHtml(segment.memberCount || 0)} leads</span>
+      </button>
+      <button class="text-button danger-text" type="button" data-delete-segment="${escapeHtml(segment.id)}">Delete</button>
+    </article>
+  `).join("") : `<div class="empty-state compact-empty"><span>No saved segments yet.</span></div>`;
+  root.querySelectorAll("[data-segment-id]").forEach((button) => {
+    button.addEventListener("click", () => applySegment(button.dataset.segmentId));
+  });
+  root.querySelectorAll("[data-delete-segment]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const confirmed = await confirmAction("Delete this saved segment?", { title: "Delete segment", confirmLabel: "Delete", danger: true });
+      if (!confirmed) return;
+      await api(`/api/segments/${encodeURIComponent(button.dataset.deleteSegment)}`, { method: "DELETE", skipAuthPrompt: true });
+      await loadSegments();
+    });
+  });
+}
+
+async function loadSegments() {
+  try {
+    const result = await api("/api/segments", { skipAuthPrompt: true });
+    state.segments = Array.isArray(result.segments) ? result.segments : Array.isArray(result) ? result : [];
+  } catch {
+    state.segments = [];
+  }
+  renderSegments();
+}
+
+function hydrateLeadFilters(query = {}) {
+  $("#leadSearch").value = query.q || "";
+  $("#leadStageFilter").value = Array.isArray(query.stages) ? query.stages[0] || "" : "";
+  $("#leadAiStageFilter").value = Array.isArray(query.aiStages) ? query.aiStages[0] || "" : "";
+  $("#leadAiIntentFilter").value = Array.isArray(query.aiIntents) ? query.aiIntents[0] || "" : "";
+  $("#leadScoreMin").value = query.score && query.score.min !== undefined ? query.score.min : "";
+  $("#leadScoreMax").value = query.score && query.score.max !== undefined ? query.score.max : "";
+  $("#leadIndustryFilter").value = query.industry || "";
+  $("#leadTagsFilter").value = Array.isArray(query.tags) ? query.tags.join(", ") : "";
+  $("#leadHasReplied").value = query.hasReplied === true ? "true" : query.hasReplied === false ? "false" : "";
+  $("#leadContactFilter").value = query.hasEmail ? "email" : query.hasPhone ? "phone" : "";
+  state.leadSearch = $("#leadSearch").value;
+  state.leadStageFilter = $("#leadStageFilter").value;
+}
+
+async function applySegment(segmentId) {
+  const segment = state.segments.find((item) => item.id === segmentId);
+  if (!segment) return;
+  hydrateLeadFilters(segment.query || {});
+  state.activeSegmentId = segmentId;
+  await runLeadSearch();
+  renderSegments();
+}
+
+async function saveCurrentSegment() {
+  const query = leadSearchPayload();
+  if (!hasActiveLeadFilters()) {
+    notify("Add at least one lead filter before saving a segment.", { type: "error" });
+    return;
+  }
+  const name = await promptInput("Name this saved segment", { title: "Save segment", placeholder: "Hot evaluators" });
+  if (name === false || !String(name).trim()) return;
+  await api("/api/segments", {
+    method: "POST",
+    body: JSON.stringify({ name: String(name).trim(), query }),
+    skipAuthPrompt: true
+  });
+  await loadSegments();
+  toast("Segment saved.", "success");
+}
+
 async function loadDnc() {
   try {
     const result = await api("/api/dnc", { skipAuthPrompt: true });
@@ -1498,9 +1744,24 @@ async function renderRecommendations(campaignId = currentRecommendationCampaignI
   try {
     const data = await api(`/api/campaigns/${encodeURIComponent(campaignId)}/recommendations`, { skipAuthPrompt: true });
     const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+    const touches = Array.isArray(data.touches) ? data.touches : [];
+    const touchRows = touches.map((touch, index) => {
+      const rate = Number(touch.conversionRate || touch.replyRate || 0);
+      const rateClass = rate > 0.2 ? "touch-good" : rate < 0.05 ? "touch-drag" : "";
+      return `
+        <tr class="${rateClass}">
+          <td>${escapeHtml(index + 1)}</td>
+          <td>${escapeHtml(touch.title || touch.channel || "Touch")}</td>
+          <td>${escapeHtml(touch.delivered ?? touch.sent ?? 0)}</td>
+          <td>${escapeHtml(touch.replied || 0)}</td>
+          <td><span class="chip ${rateClass === "touch-good" ? "chip-green" : rateClass === "touch-drag" ? "chip-amber" : ""}">${escapeHtml(percent(rate))}</span></td>
+        </tr>
+      `;
+    }).join("");
     root.innerHTML = `
       <div class="recommendation-list">
         <article class="severity-info"><strong>${escapeHtml(data.summary || "Recommendation summary")}</strong><p>${escapeHtml(data.aiAdvice || "No AI advice yet. More activity will improve recommendations.")}</p></article>
+        ${touchRows ? `<article><strong>Per-touch reply rate</strong><div class="data-table-wrap"><table class="data-table compact-table"><thead><tr><th>#</th><th>Touch</th><th>Sent</th><th>Replies</th><th>Rate</th></tr></thead><tbody>${touchRows}</tbody></table></div></article>` : ""}
         ${warnings.length ? warnings.map((warning) => `
           <article class="severity-${escapeHtml(warning.severity || "info")}">
             <strong>${escapeHtml(titleCase(warning.severity || "info"))}</strong>
@@ -1532,10 +1793,30 @@ function renderCrmDashboard(db) {
 }
 function bindLeadClicks() {
   document.querySelectorAll("[data-lead-id]").forEach((item) => {
-    item.addEventListener("click", () => openLeadEditor(item.dataset.leadId));
+    item.addEventListener("click", (event) => {
+      if (event.target.closest("button,input,select,a")) return;
+      openLeadEditor(item.dataset.leadId);
+    });
     item.addEventListener("keydown", (event) => {
       if (event.key === "Enter") openLeadEditor(item.dataset.leadId);
     });
+  });
+  document.querySelectorAll("[data-lead-select]").forEach((input) => {
+    input.addEventListener("click", (event) => event.stopPropagation());
+    input.addEventListener("change", () => {
+      if (input.checked) state.selectedLeadIds.add(input.dataset.leadSelect);
+      else state.selectedLeadIds.delete(input.dataset.leadSelect);
+      renderBulkToolbar();
+    });
+  });
+  document.querySelector("[data-select-all-leads]")?.addEventListener("change", (event) => {
+    const checked = event.currentTarget.checked;
+    document.querySelectorAll("[data-lead-select]").forEach((input) => {
+      input.checked = checked;
+      if (checked) state.selectedLeadIds.add(input.dataset.leadSelect);
+      else state.selectedLeadIds.delete(input.dataset.leadSelect);
+    });
+    renderBulkToolbar();
   });
   document.querySelectorAll("[data-ai-score-id]").forEach((button) => {
     button.addEventListener("click", async (event) => {
@@ -1590,8 +1871,12 @@ function renderCallCard(entry) {
     entry.userSentiment ? `<span class="chip ${callSentimentClass(entry.userSentiment)}">${escapeHtml(entry.userSentiment)}</span>` : "",
     entry.inVoicemail ? `<span class="chip chip-amber">Voicemail</span>` : "",
     entry.callSuccessful === true ? `<span class="chip chip-green">Successful</span>` : "",
-    entry.callSuccessful === false || isFailed ? `<span class="chip chip-red">Needs review</span>` : ""
+    entry.callSuccessful === false || isFailed ? `<span class="chip chip-red">Needs review</span>` : "",
+    entry.agentSource === "phone-number-default" ? `<span class="chip chip-amber">No agent override sent</span>` : ""
   ].filter(Boolean).join("");
+  const agentLine = entry.agentUsed || entry.agentSource
+    ? `<p class="activity-meta"><strong>Agent:</strong> ${escapeHtml(entry.agentUsed || "phone-number default")} (${escapeHtml(entry.agentSource || "unknown")})</p>`
+    : "";
   const transcriptTurns = Array.isArray(entry.transcriptTurns) ? entry.transcriptTurns : [];
   const transcript = transcriptTurns.length
     ? transcriptTurns.map((turn) => `<p><strong>${escapeHtml(titleCase(turn.role || "speaker"))}:</strong> ${escapeHtml(turn.text || "")}</p>`).join("")
@@ -1603,6 +1888,7 @@ function renderCallCard(entry) {
           <strong>⚠ ${escapeHtml(entry.title || "Call did not connect")}</strong>
           <div class="metric-row">${chips}</div>
         </div>
+        ${agentLine}
         <p>${escapeHtml(entry.disconnectionReason || entry.detail || "Call failed before a recording was available.")}</p>
       </div>
     `;
@@ -1614,6 +1900,7 @@ function renderCallCard(entry) {
         <div class="metric-row">${chips}</div>
       </div>
       ${entry.recordingUrl && !entry.inVoicemail ? `<audio controls preload="none" src="${escapeHtml(entry.recordingUrl)}"></audio>` : ""}
+      ${agentLine}
       ${entry.callSummary ? `<p><strong>AI summary:</strong> ${escapeHtml(entry.callSummary)}</p>` : ""}
       ${entry.disconnectionReason ? `<p class="activity-meta">Disconnected: ${escapeHtml(entry.disconnectionReason)}</p>` : ""}
       ${entry.callLogUrl ? `<a class="text-button call-log-link" href="${escapeHtml(entry.callLogUrl)}" target="_blank" rel="noopener">Open Retell log</a>` : ""}
@@ -1639,6 +1926,7 @@ function renderThreadBody(entry) {
 function renderLeadThread(thread = []) {
   const root = $("#leadThreadPanel");
   if (!root) return;
+  const byId = new Map(thread.map((entry) => [entry.id, entry]));
   root.innerHTML = `
     <div class="lead-thread-head">
       <strong>Conversation thread</strong>
@@ -1653,6 +1941,7 @@ function renderLeadThread(thread = []) {
             <small>${escapeHtml(compactDate(entry.dueAt || entry.at))}</small>
           </div>
           ${renderThreadBody(entry)}
+          ${entry.replyToActivityId ? `<p class="reply-link">In reply to: ${escapeHtml((byId.get(entry.replyToActivityId) || {}).title || entry.replyToActivityId)}</p>` : ""}
           <div class="metric-row">
             <span class="chip">${escapeHtml(titleCase(entry.type || entry.status || ""))}</span>
             ${entry.campaignName ? `<span class="chip">${escapeHtml(entry.campaignName)}</span>` : ""}
@@ -1902,6 +2191,8 @@ async function refreshCrm(options = {}) {
   renderCrmDashboard(db);
   loadDnc();
   loadTemplates({ skipAuthPrompt });
+  loadSegments();
+  loadCampaignTemplates();
   loadActivityPage(true, { skipAuthPrompt });
 }
 
@@ -1964,6 +2255,17 @@ function initNav() {
       renderLeadsTable(state.crmDb.leads || []);
     });
   }
+  $("#runLeadSearch")?.addEventListener("click", () => runLeadSearch().catch((error) => notify(error.message, { type: "error" })));
+  $("#clearLeadFilters")?.addEventListener("click", clearLeadFilters);
+  $("#saveSegment")?.addEventListener("click", () => saveCurrentSegment().catch((error) => notify(error.message, { type: "error" })));
+  $("#refreshSegments")?.addEventListener("click", loadSegments);
+  $("#clearBulkSelection")?.addEventListener("click", () => {
+    state.selectedLeadIds.clear();
+    renderLeadsTable(state.crmDb.leads || []);
+  });
+  document.querySelectorAll("[data-bulk-action]").forEach((button) => {
+    button.addEventListener("click", () => runBulkLeadAction(button.dataset.bulkAction).catch((error) => notify(error.message, { type: "error" })));
+  });
 }
 
 async function scoreLeadWithAi(leadId, button) {
@@ -2379,6 +2681,146 @@ async function loadTemplates(options = {}) {
   }
 }
 
+async function loadCampaignTemplates() {
+  const root = $("#campaignTemplatesGallery");
+  if (!root) return;
+  try {
+    const result = await api("/api/campaign-templates", { skipAuthPrompt: true });
+    state.campaignTemplates = Array.isArray(result.templates) ? result.templates : [];
+  } catch {
+    state.campaignTemplates = [];
+  }
+  renderCampaignTemplates();
+}
+
+function renderCampaignTemplates() {
+  const root = $("#campaignTemplatesGallery");
+  if (!root) return;
+  root.innerHTML = state.campaignTemplates.length ? state.campaignTemplates.map((template) => `
+    <article class="template-card">
+      <div>
+        <strong>${escapeHtml(template.name || "Template")}</strong>
+        <p>${escapeHtml(template.description || template.summary || template.goal || "Reusable campaign structure")}</p>
+        <div class="metric-row">
+          <span class="chip">${escapeHtml((template.steps || []).length)} touches</span>
+          ${template.sourceCampaignId ? `<span class="chip">Saved from campaign</span>` : ""}
+        </div>
+      </div>
+      <div class="toolbar">
+        <button class="secondary mini" type="button" data-template-use="${escapeHtml(template.id)}">Use</button>
+        <button class="secondary mini danger-soft" type="button" data-template-delete="${escapeHtml(template.id)}">Delete</button>
+      </div>
+    </article>
+  `).join("") : `<div class="empty-state compact-empty"><span>No saved templates yet. Save one from a campaign card.</span></div>`;
+  root.querySelectorAll("[data-template-use]").forEach((button) => {
+    button.addEventListener("click", () => instantiateCampaignTemplate(button.dataset.templateUse));
+  });
+  root.querySelectorAll("[data-template-delete]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const confirmed = await confirmAction("Delete this campaign template?", { title: "Delete template", confirmLabel: "Delete", danger: true });
+      if (!confirmed) return;
+      await api(`/api/campaign-templates/${encodeURIComponent(button.dataset.templateDelete)}`, { method: "DELETE", skipAuthPrompt: true });
+      await loadCampaignTemplates();
+      toast("Template deleted.", "success");
+    });
+  });
+}
+
+function promptGenerateFromUrl() {
+  return new Promise((resolve) => {
+    const root = ensureDialogRoot();
+    const overlay = document.createElement("div");
+    overlay.className = "dlg-overlay";
+    const lastFocus = document.activeElement;
+    overlay.innerHTML = `
+      <div class="dlg-card" role="dialog" aria-modal="true" aria-labelledby="url-gen-title">
+        <h3 id="url-gen-title" class="dlg-title">Generate campaign from URL</h3>
+        <p class="dlg-message">Paste a product, landing page, or offer URL. Audience and offer hints are optional but make the campaign sharper.</p>
+        <label class="dlg-label">URL</label>
+        <input class="dlg-input" data-url-gen="url" placeholder="https://example.com/offer">
+        <label class="dlg-label">Audience hint</label>
+        <input class="dlg-input" data-url-gen="audience" value="${escapeHtml($("#audience")?.value || "")}" placeholder="Local business owners">
+        <label class="dlg-label">Offer hint</label>
+        <input class="dlg-input" data-url-gen="offer" value="${escapeHtml($("#offer")?.value || "")}" placeholder="15-minute strategy call">
+        <div class="dlg-actions">
+          <button type="button" class="secondary" data-act="cancel">Cancel</button>
+          <button type="button" class="launch" data-act="confirm">Generate</button>
+        </div>
+      </div>
+    `;
+    root.appendChild(overlay);
+    const urlInput = overlay.querySelector('[data-url-gen="url"]');
+    const close = (value) => {
+      document.removeEventListener("keydown", onKey);
+      overlay.remove();
+      try { lastFocus && lastFocus.focus && lastFocus.focus(); } catch { /* ignore */ }
+      resolve(value);
+    };
+    function onKey(event) {
+      if (event.key === "Escape") close(false);
+    }
+    overlay.querySelector('[data-act="cancel"]').addEventListener("click", () => close(false));
+    overlay.querySelector('[data-act="confirm"]').addEventListener("click", () => close({
+      url: overlay.querySelector('[data-url-gen="url"]').value,
+      audience: overlay.querySelector('[data-url-gen="audience"]').value,
+      offer: overlay.querySelector('[data-url-gen="offer"]').value
+    }));
+    overlay.addEventListener("click", (event) => { if (event.target === overlay) close(false); });
+    document.addEventListener("keydown", onKey);
+    urlInput.focus();
+  });
+}
+
+async function generateCampaignFromUrl(button) {
+  const input = await promptGenerateFromUrl();
+  if (!input) return;
+  if (!String(input.url || "").trim()) {
+    notify("Paste a URL first.", { type: "error" });
+    return;
+  }
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = "Generating from URL";
+  try {
+    const result = await api("/api/campaigns/generate-from-url", {
+      method: "POST",
+      body: JSON.stringify(input),
+      timeoutMs: 90000
+    });
+    $("#description").value = result.description || $("#description").value;
+    $("#audience").value = result.audience || input.audience || $("#audience").value;
+    $("#offer").value = result.offer || input.offer || $("#offer").value;
+    renderCampaign(result.campaign || result);
+    if (!state.branches.interested.length && !state.branches.declined.length) {
+      await generateAllBranchPaths(null, { prompt: false });
+    }
+    toast("URL campaign generated. Review the Touch map before launch.", "success");
+  } catch (error) {
+    notify(error.message, { type: "error" });
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+}
+
+async function instantiateCampaignTemplate(templateId) {
+  const result = await api(`/api/campaign-templates/${encodeURIComponent(templateId)}/instantiate`, {
+    method: "POST",
+    body: JSON.stringify({ audience: $("#audience").value, offer: $("#offer").value }),
+    skipAuthPrompt: true
+  });
+  $("#description").value = result.description || "";
+  $("#audience").value = result.audience || "";
+  $("#offer").value = result.offer || "";
+  if ($("#bookingUrl") && result.bookingUrl) $("#bookingUrl").value = result.bookingUrl;
+  renderCampaign(result.campaign || result);
+  state.planEditMode = true;
+  $("#togglePlanEdit").textContent = "Done editing";
+  renderTouchMap();
+  showView("builder");
+  toast("Template loaded. Add leads and launch when ready.", "success");
+}
+
 function applyTemplate(templateId) {
   const campaign = state.templates.find((c) => c.id === templateId);
   if (!campaign) return;
@@ -2434,7 +2876,9 @@ async function boot() {
     refreshCrm({ skipAuthPrompt: true }),
     loadAgents({ skipAuthPrompt: true }),
     loadSettings({ skipAuthPrompt: true }),
-    loadTemplates({ skipAuthPrompt: true })
+    loadTemplates({ skipAuthPrompt: true }),
+    loadSegments(),
+    loadCampaignTemplates()
   ]);
   connectLiveUpdates();
   setLeadMode("bulk");
@@ -2453,6 +2897,8 @@ $("#refreshCrm").addEventListener("click", refreshCrm);
 $("#refreshDnc").addEventListener("click", loadDnc);
 $("#refreshRecommendations").addEventListener("click", () => renderRecommendations());
 $("#refreshAiResponder").addEventListener("click", loadAiResponderStatus);
+$("#refreshCampaignTemplates")?.addEventListener("click", loadCampaignTemplates);
+$("#generateFromUrl")?.addEventListener("click", (event) => generateCampaignFromUrl(event.currentTarget));
 $("#runAiResponderTest").addEventListener("click", async () => {
   const resultBox = $("#aiResponderTestResult");
   resultBox.textContent = "Running...";
@@ -2657,6 +3103,30 @@ $("#csvImport").addEventListener("change", async (event) => {
       return;
     }
     importLeads(leads);
+    try {
+      const result = await api("/api/leads/import-csv", {
+        method: "POST",
+        headers: { "content-type": "text/csv" },
+        body: text,
+        skipAuthPrompt: true
+      });
+      const fuzzy = Number(result.fuzzyMerged || 0);
+      const imported = Number(result.imported || leads.length);
+      const mergePanel = $("#csvMergePanel");
+      if (mergePanel) {
+        mergePanel.classList.toggle("hidden", !fuzzy);
+        mergePanel.innerHTML = fuzzy ? `
+          <strong>${escapeHtml(fuzzy)} fuzzy-merged with existing CRM leads</strong>
+          <p>Imported ${escapeHtml(imported)} rows. Exact row-to-lead pairs are handled server-side; refresh CRM to inspect the merged records.</p>
+          <button class="secondary mini" type="button" data-jump-view="leads">Show leads</button>
+        ` : "";
+        mergePanel.querySelector("[data-jump-view]")?.addEventListener("click", () => showView("leads"));
+      }
+      toast(`Imported ${imported}${fuzzy ? ` - ${fuzzy} fuzzy-merged with existing leads.` : "."}`, fuzzy ? "info" : "success");
+      await refreshCrm({ skipAuthPrompt: true });
+    } catch (error) {
+      toast(`CSV staged locally. CRM import failed: ${error.message}`, "error");
+    }
   } catch (error) {
     notify(error.message, { type: "error" });
   } finally {
