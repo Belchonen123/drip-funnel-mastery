@@ -24,6 +24,8 @@ const slack = require("./src/integrations/slack");
 const hubspot = require("./src/integrations/hubspot");
 const campaignControls = require("./src/campaignControls");
 const extractor = require("./src/extractor");
+const { buildThread } = require("./src/leadThread");
+const { scheduleCallbackFromExtraction } = require("./src/callbackScheduler");
 
 const PORT = Number(process.env.PORT || 4177);
 const ROOT = __dirname;
@@ -555,6 +557,26 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
           detail: parts.join(" | "),
           createdAt: new Date().toISOString()
         });
+      }
+
+      // If the lead asked for a specific callback time, queue a call.
+      const callback = scheduleCallbackFromExtraction(db, lead, extraction);
+      if (callback.queued) {
+        db.activities.unshift({
+          id: id("act"),
+          campaignId: null,
+          leadId: lead.id,
+          channel: "call",
+          title: "Callback scheduled",
+          body: `Auto-queued call for ${callback.dueAt}`,
+          scheduledFor: "auto",
+          status: "log",
+          provider: "callback_log",
+          providerId: callback.activityId,
+          detail: `Lead requested a callback. Activity ${callback.activityId} queued for ${callback.dueAt}.`,
+          createdAt: new Date().toISOString()
+        });
+        sse.broadcast("callback.scheduled", { leadId: lead.id, dueAt: callback.dueAt, activityId: callback.activityId });
       }
     } catch (error) {
       console.error("extractor failed", error.message);
@@ -1640,6 +1662,41 @@ async function handleApi(req, res, url) {
       branchEnqueued: result.branchEnqueued,
       aiAction: result.aiAction,
       responderStatus: aiResponder.status()
+    });
+  }
+  if (req.method === "GET" && url.pathname.match(/^\/api\/leads\/[^/]+\/thread$/)) {
+    const leadId = decodeURIComponent(url.pathname.split("/")[3]);
+    const db = await readDb();
+    const lead = db.leads.find((l) => l.id === leadId);
+    if (!lead) return json(res, 404, { error: "Lead not found" });
+    return json(res, 200, {
+      lead: leadSnapshot(lead),
+      thread: buildThread(db, leadId),
+      facts: {
+        title: lead.title || "",
+        timezone: lead.timezone || "",
+        bestTime: lead.bestTime || "",
+        decisionTimeline: lead.decisionTimeline || "",
+        budget: lead.budget || "",
+        location: lead.location || "",
+        industry: lead.industry || "",
+        companySize: lead.companySize || "",
+        linkedin: lead.linkedin || "",
+        domain: lead.domain || "",
+        objections: lead.objections || [],
+        competitors: lead.competitors || [],
+        mentionedTopics: lead.mentionedTopics || [],
+        mentionedUrls: lead.mentionedUrls || [],
+        aiStage: lead.aiStage || "",
+        aiIntent: lead.aiIntent || "",
+        aiReason: lead.aiReason || "",
+        aiConfidence: lead.aiConfidence || 0,
+        score: lead.score || 0,
+        replySentiment: lead.replySentiment || "",
+        repliedAt: lead.repliedAt || "",
+        optedOut: Boolean(lead.optedOut),
+        optedOutAt: lead.optedOutAt || ""
+      }
     });
   }
   if (req.method === "POST" && url.pathname === "/api/leads/rescore") {
