@@ -510,16 +510,25 @@ async function autoFillTouchMapFromPlan(sourceStatus, button) {
   return ok;
 }
 
+function activityStatusClass(status) {
+  if (["sent", "started", "ended", "received", "registered"].includes(status)) return "ok";
+  if (["queued", "waiting_email", "paused_call_not_connected", "paused_optout", "paused_replied_interested", "paused_replied_declined"].includes(status)) return "warn";
+  if (["failed", "failed_permanent", "blocked", "not_connected"].includes(status)) return "fail";
+  return "";
+}
+
 function activityMarkup(activity) {
+  const channel = activity.channel || "manual";
+  const iconText = channel === "email" ? "@" : channel === "sms" ? "✉" : channel === "call" ? "☏" : "•";
   return `
-    <article class="activity" data-activity-id="${escapeHtml(activity.id)}" tabindex="0" title="Edit touch">
-      ${badge(activity.channel)}
+    <div class="activity-row" data-activity-id="${escapeHtml(activity.id)}" tabindex="0" title="Edit touch">
+      <div class="activity-icon ${escapeHtml(channel)}">${iconText}</div>
       <div>
-        <h3>${escapeHtml(activity.title)}</h3>
-        <p>${lineBreaks(activity.detail || activity.body)}</p>
+        <div class="activity-title">${escapeHtml(activity.title || "")}</div>
+        <div class="activity-detail">${lineBreaks((activity.detail || activity.body || "").slice(0, 200))}</div>
       </div>
-      <span class="activity-status">${escapeHtml(activity.status)}</span>
-    </article>
+      <div class="activity-status ${activityStatusClass(activity.status)}">${escapeHtml(activity.status || "")}</div>
+    </div>
   `;
 }
 
@@ -549,28 +558,83 @@ function leadBadges(lead) {
   const badges = [];
   if (lead.optedOut) badges.push(`<span class="badge badge-optout" title="Opted out">DNC</span>`);
   if (lead.replySentiment === "interested") badges.push(`<span class="badge badge-hot" title="Replied YES">HOT</span>`);
-  if (lead.replySentiment === "declined") badges.push(`<span class="badge badge-cold" title="Replied NO">DECLINED</span>`);
-  if (lead.replyChannel) badges.push(`<span class="badge badge-reply">replied via ${escapeHtml(lead.replyChannel)}</span>`);
-  return badges.length ? `<div class="metric-row">${badges.join("")}</div>` : "";
+  if (lead.replySentiment === "declined") badges.push(`<span class="badge badge-cold" title="Replied NO">NO</span>`);
+  return badges.join("");
+}
+
+function stageChipClass(stage) {
+  const s = String(stage || "").toLowerCase().replace(/[^a-z]/g, "");
+  if (!s) return "chip-new";
+  if (s.includes("optedout")) return "chip-optedout";
+  if (s.includes("hot")) return "chip-hot";
+  if (s.includes("declined")) return "chip-declined";
+  if (s.includes("emailcaptured")) return "chip-emailcaptured";
+  if (s.includes("engaged") || s.includes("qualified") || s.includes("won")) return "chip-engaged";
+  if (s.includes("insequence") || s.includes("called")) return "chip-insequence";
+  if (s.includes("queued")) return "chip-queued";
+  return "chip-new";
+}
+
+function fmtPct(n) { return `${Math.round((n || 0) * 100)}%`; }
+
+function renderKpiStrip(a) {
+  const strip = $("#kpiStrip");
+  if (!strip) return;
+  const t = a.totals || {};
+  const ch = a.byChannel || {};
+  const totalDelivered = ["email", "sms", "call"].reduce((s, k) => s + ((ch[k] && ch[k].delivered) || 0), 0);
+  strip.innerHTML = `
+    <div class="kpi">
+      <div class="kpi-label">Total leads</div>
+      <div class="kpi-value">${t.leads || 0}</div>
+      <div class="kpi-sub">${t.hotLeads || 0} hot</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Reply rate</div>
+      <div class="kpi-value">${fmtPct(t.replyRate)}</div>
+      <div class="kpi-sub">${t.replied || 0} replies</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Touches delivered</div>
+      <div class="kpi-value">${totalDelivered}</div>
+      <div class="kpi-sub">across email · sms · call</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Opt-out rate</div>
+      <div class="kpi-value">${fmtPct(t.optOutRate)}</div>
+      <div class="kpi-sub ${t.optedOut ? "down" : ""}">${t.optedOut || 0} suppressed</div>
+    </div>
+  `;
 }
 
 function renderAnalytics(a) {
+  renderKpiStrip(a);
   const card = $("#analyticsCard");
   if (!card) return;
-  const t = a.totals || {};
-  const channelRow = ["email", "sms", "call"].map((ch) => {
-    const b = (a.byChannel && a.byChannel[ch]) || {};
-    return `<span title="${ch}">${ch}: ${b.delivered || 0}✓ / ${b.replied || 0}↩ / ${b.failed || 0}✗</span>`;
-  }).join("");
+  const ch = a.byChannel || {};
+  const row = (label, b) => `
+    <tr>
+      <td><strong>${escapeHtml(label)}</strong></td>
+      <td class="num">${b.delivered || 0}</td>
+      <td class="num">${b.replied || 0}</td>
+      <td class="num">${b.paused || 0}</td>
+      <td class="num">${b.failed || 0}</td>
+    </tr>
+  `;
   card.innerHTML = `
-    <h3>Engagement</h3>
-    <div class="metric-row">
-      <span>${t.leads || 0} leads</span>
-      <span>${t.replied || 0} replied (${Math.round((t.replyRate || 0) * 100)}%)</span>
-      <span>${t.hotLeads || 0} hot</span>
-      <span>${t.optedOut || 0} opted out (${Math.round((t.optOutRate || 0) * 100)}%)</span>
+    <div class="section-title compact"><div><p class="eyebrow">Engagement</p><h2>By channel</h2></div></div>
+    <div class="table-wrap" style="margin-top: var(--space-3);">
+      <table class="data-table">
+        <thead>
+          <tr><th>Channel</th><th class="num">Delivered</th><th class="num">Replied</th><th class="num">Paused</th><th class="num">Failed</th></tr>
+        </thead>
+        <tbody>
+          ${row("Email", ch.email || {})}
+          ${row("SMS", ch.sms || {})}
+          ${row("Call", ch.call || {})}
+        </tbody>
+      </table>
     </div>
-    <div class="metric-row">${channelRow}</div>
   `;
 }
 
@@ -581,29 +645,132 @@ async function loadAnalytics() {
   } catch { /* analytics is best-effort */ }
 }
 
-function renderCrm(db) {
-  $("#crmLeads").innerHTML = (db.leads || []).map((lead) => `
-    <article class="crm-card${lead.optedOut ? " is-optedout" : ""}" data-lead-id="${escapeHtml(lead.id)}" tabindex="0" title="Edit lead">
-      <h3>${escapeHtml(lead.name)}</h3>
-      <p>${escapeHtml(lead.company)}</p>
-      <div class="metric-row">
-        <span>${escapeHtml(lead.stage)}</span>
-        <span>Score ${escapeHtml(lead.score)}</span>
-        <span>${escapeHtml(lead.nextAction || "No next action")}</span>
-        ${lead.owner ? `<span>${escapeHtml(lead.owner)}</span>` : ""}
-        ${lead.source ? `<span>${escapeHtml(lead.source)}</span>` : ""}
+function renderLeadsTable(leads) {
+  const target = $("#crmLeads");
+  if (!target) return;
+  if (!leads.length) {
+    target.innerHTML = `<div class="empty"><h3>No leads yet</h3><p>Import a CSV or launch a campaign to start your pipeline.</p></div>`;
+    return;
+  }
+  target.innerHTML = `
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Lead</th>
+          <th>Stage</th>
+          <th class="num">Score</th>
+          <th>Next action</th>
+          <th>Tags</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        ${leads.map((lead) => `
+          <tr data-lead-id="${escapeHtml(lead.id)}" class="${lead.optedOut ? "is-optedout" : ""}" tabindex="0">
+            <td>
+              <div class="lead-name">${escapeHtml(lead.name || "(no name)")}</div>
+              <div class="lead-sub">${escapeHtml(lead.company || "")}${lead.email ? ` · ${escapeHtml(lead.email)}` : ""}${lead.phone ? ` · ${escapeHtml(lead.phone)}` : ""}</div>
+            </td>
+            <td><span class="chip ${stageChipClass(lead.stage)}">${escapeHtml(lead.stage || "New")}</span></td>
+            <td class="num">${escapeHtml(String(lead.score ?? 0))}</td>
+            <td>${escapeHtml(lead.nextAction || "—")}</td>
+            <td>${Array.isArray(lead.tags) && lead.tags.length ? lead.tags.slice(0, 3).map((t) => `<span class="chip">${escapeHtml(t)}</span>`).join(" ") : ""}</td>
+            <td class="right">${leadBadges(lead)}</td>
+          </tr>
+        `).join("")}
+      </tbody>
+    </table>
+  `;
+}
+
+const KANBAN_COLUMNS = [
+  { key: "queued", label: "Queued", match: (s) => /queued|new/i.test(s) },
+  { key: "insequence", label: "In sequence", match: (s) => /sequence|called|email captured/i.test(s) },
+  { key: "replied", label: "Replied", match: (s) => /replied/i.test(s) },
+  { key: "hot", label: "Hot", match: (s) => /hot/i.test(s) },
+  { key: "engaged", label: "Engaged", match: (s) => /engaged|qualified|won/i.test(s) },
+  { key: "optout", label: "Opted out", match: (s) => /opted out|declined|lost/i.test(s) }
+];
+
+function renderKanban(leads) {
+  const target = $("#kanban");
+  if (!target) return;
+  const groups = KANBAN_COLUMNS.map((c) => ({ ...c, leads: [] }));
+  const fallback = { key: "other", label: "Other", leads: [] };
+  for (const lead of leads) {
+    const stage = lead.stage || "New";
+    const match = groups.find((g) => g.match(stage));
+    (match || fallback).leads.push(lead);
+  }
+  if (fallback.leads.length) groups.push(fallback);
+  target.innerHTML = groups.map((g) => `
+    <div class="kanban-col">
+      <div class="kanban-col-header">
+        <span>${escapeHtml(g.label)}</span>
+        <span class="count">${g.leads.length}</span>
       </div>
-      ${leadBadges(lead)}
-      ${Array.isArray(lead.tags) && lead.tags.length ? `<div class="metric-row">${lead.tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div>` : ""}
-      <p>${escapeHtml(lead.email || "No email")} / ${escapeHtml(lead.phone || "No phone")}</p>
-      ${lead.notes ? `<p>${escapeHtml(lead.notes)}</p>` : ""}
-    </article>
-  `).join("") || `<p>No leads yet.</p>`;
+      ${g.leads.map((lead) => `
+        <div class="kanban-card" data-lead-id="${escapeHtml(lead.id)}" tabindex="0">
+          <div class="name">${escapeHtml(lead.name || "(no name)")} ${leadBadges(lead)}</div>
+          <div class="company">${escapeHtml(lead.company || "")}</div>
+          <div class="meta">
+            <span>Score ${escapeHtml(String(lead.score ?? 0))}</span>
+            ${lead.nextAction ? `<span>· ${escapeHtml(lead.nextAction)}</span>` : ""}
+          </div>
+        </div>
+      `).join("")}
+    </div>
+  `).join("");
+}
+
+function renderCrm(db) {
+  const leads = db.leads || [];
+  renderLeadsTable(leads);
+  renderKanban(leads);
   bindLeadClicks();
   loadAnalytics();
 
-  $("#activityFeed").innerHTML = (db.activities || []).slice(0, 40).map(activityMarkup).join("") || `<p>No activity yet.</p>`;
+  const recent = (db.activities || []).slice(0, 40).map(activityMarkup).join("");
+  const empty = `<div class="empty"><h3>No activity yet</h3><p>Send your first campaign to populate the feed.</p></div>`;
+  const feed = $("#activityFeed");
+  if (feed) feed.innerHTML = recent || empty;
+  const dash = $("#dashboardActivity");
+  if (dash) dash.innerHTML = (db.activities || []).slice(0, 8).map(activityMarkup).join("") || empty;
   bindActivityClicks();
+}
+
+// ----- Sidebar nav routing -----
+const VIEW_TITLES = {
+  dashboard: "Dashboard",
+  leads: "Leads",
+  pipeline: "Pipeline",
+  builder: "Campaign builder",
+  activity: "Activity feed",
+  settings: "Settings"
+};
+
+function showView(viewName) {
+  const target = VIEW_TITLES[viewName] ? viewName : "dashboard";
+  document.querySelectorAll("[data-view]").forEach((el) => {
+    if (el.tagName.toLowerCase() === "section") {
+      el.classList.toggle("is-hidden", el.dataset.view !== target);
+    }
+  });
+  document.querySelectorAll(".nav-item[data-view]").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.view === target);
+  });
+  const titleEl = document.getElementById("topbarTitle");
+  if (titleEl) titleEl.textContent = VIEW_TITLES[target];
+  if (target === "activity") loadActivityPage(true).catch(() => {});
+}
+
+function initNav() {
+  document.querySelectorAll(".nav-item[data-view]").forEach((btn) => {
+    btn.addEventListener("click", () => showView(btn.dataset.view));
+  });
+  document.querySelectorAll("[data-view-link]").forEach((btn) => {
+    btn.addEventListener("click", () => showView(btn.dataset.viewLink));
+  });
 }
 
 function bindLeadClicks() {
@@ -959,6 +1126,8 @@ function applyTemplate(templateId) {
 }
 
 async function boot() {
+  initNav();
+  showView("dashboard");
   addLead();
   const health = await api("/api/health");
   renderStatus(health.status);
@@ -980,11 +1149,13 @@ $("#loadMoreActivity").addEventListener("click", async () => {
 $("#closeEditor").addEventListener("click", closeActivityEditor);
 $("#closeLeadEditor").addEventListener("click", closeLeadEditor);
 $("#rewriteActivityTop").addEventListener("click", () => rewriteCurrentActivity($("#rewriteActivityTop")));
-$("#toggleSettings").addEventListener("click", () => {
-  const panel = $("#settingsForm");
-  const collapsed = panel.classList.toggle("is-collapsed");
-  $("#toggleSettings").textContent = collapsed ? "Expand" : "Collapse";
-});
+if ($("#toggleSettings")) {
+  $("#toggleSettings").addEventListener("click", () => {
+    const panel = $("#settingsForm");
+    const collapsed = panel.classList.toggle("is-collapsed");
+    $("#toggleSettings").textContent = collapsed ? "Expand" : "Collapse";
+  });
+}
 $("#clearLeads").addEventListener("click", () => {
   $("#leadList").innerHTML = "";
   addLead();
