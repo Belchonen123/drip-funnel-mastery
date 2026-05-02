@@ -4,235 +4,329 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Drip Funnel Mastery</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/styles.css">
   </head>
   <body>
-    <main class="shell">
-      <header class="topbar command-header">
-        <div class="command-copy">
-          <p class="eyebrow">Omni-channel CRM engine</p>
-          <h1>Drip Funnel Mastery</h1>
-          <p class="top-subhead">Build, launch, and monitor coordinated call, SMS, and email drips from one operator console.</p>
-          <div class="workflow-rail" aria-label="Campaign workflow">
-            <span>Draft</span>
-            <span>Review</span>
-            <span>Launch</span>
-            <span>Monitor</span>
-          </div>
-        </div>
-        <div class="command-status">
-          <p class="eyebrow">Live channels</p>
-          <div class="status-strip" id="providerStatus"></div>
-        </div>
-      </header>
-
-      <form class="panel setup-panel setup-top is-collapsed" id="settingsForm">
-        <div class="section-title compact">
+    <main class="app-shell">
+      <aside class="sidebar" aria-label="Primary">
+        <div class="brand-block">
+          <span class="brand-mark">DF</span>
           <div>
-            <p class="eyebrow">Provider setup</p>
-            <h2>Connect live channels</h2>
-          </div>
-          <div class="editor-actions">
-            <button class="secondary" type="button" id="toggleSettings">Expand</button>
-            <button class="secondary settings-save" type="submit">Save</button>
+            <strong>Drip Funnel</strong>
+            <small>Operator console</small>
           </div>
         </div>
-        <p class="setup-note" id="settingsSummary">Live channel setup summary will appear here.</p>
-        <div class="setup-grid settings-body">
-          <label>
-            Resend API key
-            <input id="RESEND_API_KEY" type="password" autocomplete="off" placeholder="Leave blank to keep existing">
-          </label>
-          <label>
-            Email from
-            <input id="EMAIL_FROM" placeholder="Drip Funnel <you@domain.com>">
-          </label>
-          <label>
-            Claude API key
-            <input id="ANTHROPIC_API_KEY" type="password" autocomplete="off" placeholder="Leave blank to keep existing">
-          </label>
-          <label>
-            Telnyx API key
-            <input id="TELNYX_API_KEY" type="password" autocomplete="off" placeholder="Leave blank to keep existing">
-          </label>
-          <label>
-            Telnyx from number
-            <input id="TELNYX_FROM_NUMBER" placeholder="+15555550100">
-          </label>
-          <label>
-            Twilio SID
-            <input id="TWILIO_ACCOUNT_SID" type="password" autocomplete="off" placeholder="Optional fallback">
-          </label>
-          <label>
-            Twilio auth token
-            <input id="TWILIO_AUTH_TOKEN" type="password" autocomplete="off" placeholder="Optional fallback">
-          </label>
-          <label>
-            Twilio from number
-            <input id="TWILIO_FROM_NUMBER" placeholder="+15555550100">
-          </label>
-          <label>
-            Retell API key
-            <input id="RETELL_API_KEY" type="password" autocomplete="off" placeholder="Leave blank to keep existing">
-          </label>
-          <label>
-            Retell from number
-            <input id="RETELL_FROM_NUMBER" placeholder="+15555550100">
-          </label>
-          <label>
-            Retell agent ID
-            <input id="RETELL_AGENT_ID" placeholder="Optional, or choose below">
-          </label>
-          <label>
-            Convex URL
-            <input id="CONVEX_URL" placeholder="https://your-deploy.convex.cloud">
-          </label>
-          <label>
-            Convex deploy key
-            <input id="CONVEX_DEPLOY_KEY" type="password" autocomplete="off" placeholder="Leave blank to keep existing">
-          </label>
-        </div>
-        <p class="setup-note settings-body" id="settingsNote">Keys are stored locally in this project folder. No channel runs in fake-send mode.</p>
-      </form>
+        <nav class="side-nav" id="appNav">
+          <button type="button" data-view="dashboard" class="is-active">Dashboard</button>
+          <button type="button" data-view="leads">Leads</button>
+          <button type="button" data-view="pipeline">Pipeline</button>
+          <button type="button" data-view="builder">Builder</button>
+          <button type="button" data-view="activity">Activity</button>
+          <button type="button" data-view="settings">Settings</button>
+        </nav>
+      </aside>
 
-      <section class="workspace">
-        <form class="builder" id="campaignForm">
-          <div class="builder-section">
-            <div class="section-title">
-              <div>
-                <p class="eyebrow">Step 1</p>
-                <h2>Campaign brief</h2>
+      <section class="crm app-content" id="crmSection">
+        <header class="topbar command-header">
+          <div class="command-copy">
+            <p class="eyebrow">Omni-channel CRM engine</p>
+            <h1>Command center</h1>
+            <p class="top-subhead">Build, launch, and monitor call, SMS, email, replies, scoring, and AI recommendations from one calm workspace.</p>
+          </div>
+          <div class="command-status">
+            <p class="eyebrow">Live channels</p>
+            <div class="status-strip" id="providerStatus"></div>
+          </div>
+        </header>
+
+        <section class="view is-active" data-view-panel="dashboard">
+          <div class="view-head">
+            <div>
+              <p class="eyebrow">Dashboard</p>
+              <h2>Today at a glance</h2>
+            </div>
+            <button class="secondary" id="refreshCrm" type="button">Refresh</button>
+          </div>
+          <div id="analyticsCard" class="kpi-strip"></div>
+          <div class="dashboard-grid">
+            <div class="panel">
+              <div class="panel-head">
+                <h3>Channel engagement</h3>
+                <span class="muted-label">Delivered / replies / failures</span>
               </div>
+              <div id="channelBreakdown" class="data-table-wrap"></div>
             </div>
+            <div class="panel">
+              <div class="panel-head">
+                <h3>Recent activity</h3>
+                <button class="text-button" type="button" data-jump-view="activity">Open feed</button>
+              </div>
+              <div id="recentActivity" class="activity-feed compact-feed"></div>
+            </div>
+          </div>
+        </section>
 
+        <section class="view" data-view-panel="leads">
+          <div class="view-head">
+            <div>
+              <p class="eyebrow">Leads</p>
+              <h2>Lead intelligence</h2>
+            </div>
+            <div class="toolbar">
+              <button class="secondary" type="button" id="rescoreAll">Rescore all</button>
+              <button class="secondary" type="button" id="aiScoreAll">AI score all</button>
+            </div>
+          </div>
+          <div class="table-toolbar">
             <label>
-              Campaign direction
-              <textarea id="description" rows="6" placeholder="Example: Reactivate old home-care leads with a warm but urgent offer to book a care plan consultation this week."></textarea>
+              Search
+              <input id="leadSearch" placeholder="Name, email, company">
             </label>
-
-            <div class="field-grid">
-              <label>
-                Audience
-                <input id="audience" placeholder="Home-care agency owners">
-              </label>
-              <label>
-                Offer
-                <input id="offer" placeholder="15-minute growth audit">
-              </label>
-            </div>
-
             <label>
-              Drip template (optional)
-              <select id="campaignTemplate">
-                <option value="">Generate from prompt (recommended)</option>
+              Stage
+              <select id="leadStageFilter">
+                <option value="">All stages</option>
               </select>
             </label>
           </div>
+          <div class="panel table-panel">
+            <div id="crmLeads" class="crm-list data-table-wrap"></div>
+          </div>
+          <div class="panel suppression-panel">
+            <div class="panel-head">
+              <h3>Suppression list</h3>
+              <button class="text-button" type="button" id="refreshDnc">Refresh</button>
+            </div>
+            <div id="dncList" class="suppression-list"></div>
+          </div>
+        </section>
 
-          <div class="builder-section">
+        <section class="view" data-view-panel="pipeline">
+          <div class="view-head">
+            <div>
+              <p class="eyebrow">Pipeline</p>
+              <h2>Sequence board</h2>
+            </div>
+          </div>
+          <div id="pipelineBoard" class="kanban-board"></div>
+        </section>
+
+        <section class="view" data-view-panel="builder">
+          <div class="builder-layout">
+            <form class="builder" id="campaignForm">
+              <div class="builder-section">
+                <div class="section-title">
+                  <div>
+                    <p class="eyebrow">Step 1</p>
+                    <h2>Campaign brief</h2>
+                  </div>
+                </div>
+
+                <label>
+                  Campaign direction
+                  <textarea id="description" rows="6" placeholder="Example: Reactivate old home-care leads with a warm but urgent offer to book a care plan consultation this week."></textarea>
+                </label>
+
+                <div class="field-grid">
+                  <label>
+                    Audience
+                    <input id="audience" placeholder="Home-care agency owners">
+                  </label>
+                  <label>
+                    Offer
+                    <input id="offer" placeholder="15-minute growth audit">
+                  </label>
+                </div>
+
+                <label>
+                  Drip template (optional)
+                  <select id="campaignTemplate">
+                    <option value="">Generate from prompt (recommended)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="builder-section">
+                <div class="section-title compact">
+                  <div>
+                    <p class="eyebrow">Step 2</p>
+                    <h2>Lead intake</h2>
+                  </div>
+                  <button class="icon-button" type="button" id="addLead" title="Add lead">+</button>
+                </div>
+
+                <div class="lead-mode">
+                  <div class="segmented" role="tablist" aria-label="Lead intake mode">
+                    <button class="seg-btn is-active" type="button" id="leadModeBulk" role="tab" aria-selected="true">Bulk queue</button>
+                    <button class="seg-btn" type="button" id="leadModeSingle" role="tab" aria-selected="false">Single test</button>
+                  </div>
+                  <div class="lead-mode-actions">
+                    <button class="secondary" type="button" id="loadFromCrm" title="Load existing CRM leads into the intake list">Load from CRM</button>
+                    <button class="secondary" type="button" id="testSingle" title="Run the immediate call+SMS+email wave for the first lead only (does not queue full drip)">Test immediate wave</button>
+                  </div>
+                </div>
+
+                <div class="csv-import csv-grid">
+                  <label class="file-pick">
+                    Bulk CSV import
+                    <input id="csvImport" type="file" accept=".csv,text/csv">
+                  </label>
+                  <button class="secondary mini" type="button" id="downloadCsvTemplate" title="Download a CSV template you can fill and re-upload">Template</button>
+                  <button class="secondary mini" type="button" id="clearLeads">Clear</button>
+                  <p class="setup-note" id="csvImportNote">CSV headers supported: name, company, email, phone. Upload only stages leads here. Nothing sends until you click Launch.</p>
+                </div>
+                <div class="lead-list" id="leadList"></div>
+              </div>
+
+              <label id="agentWrap" class="agent-wrap hidden">
+                Retell agent
+                <select id="retellAgent"></select>
+              </label>
+
+              <div class="action-row action-row-top builder-actions">
+                <button class="secondary" type="button" id="previewCampaign" title="Generates your Touch map (call/SMS/email steps + timing) from the campaign prompt. No messages are sent until you launch.">Generate plan</button>
+                <button class="secondary" type="button" id="jumpToPlan" title="Scroll to Touch map">Review Touch map</button>
+              </div>
+              <button class="launch launch-wide" type="button" id="launchCampaignTop">
+                <span>Launch live drip</span>
+                <small>Immediate call + SMS + email, then drip</small>
+              </button>
+            </form>
+
+            <div class="builder-side">
+              <div class="panel hero-panel">
+                <p class="eyebrow">Live sequence</p>
+                <h2 id="campaignName">Awaiting campaign</h2>
+                <p id="campaignSummary">Your generated funnel plan will appear here with an immediate all-channel launch wave and follow-up drip synchronized into the CRM.</p>
+                <div class="channel-row">
+                  <span>Email</span>
+                  <span>SMS</span>
+                  <span>AI Call</span>
+                  <span>CRM</span>
+                </div>
+              </div>
+
+              <div class="panel recommendation-panel">
+                <div class="panel-head">
+                  <h3>AI recommendations</h3>
+                  <button class="text-button" type="button" id="refreshRecommendations">Refresh</button>
+                </div>
+                <div id="recommendationsPanel" class="recommendations-empty">Launch or load a campaign to see performance recommendations.</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel touch-panel">
             <div class="section-title compact">
               <div>
-                <p class="eyebrow">Step 2</p>
-                <h2>Lead intake</h2>
+                <p class="eyebrow">Automation plan</p>
+                <h2>Touch map</h2>
               </div>
-              <button class="icon-button" type="button" id="addLead" title="Add lead">+</button>
-            </div>
-
-            <div class="lead-mode">
-              <div class="segmented" role="tablist" aria-label="Lead intake mode">
-                <button class="seg-btn is-active" type="button" id="leadModeBulk" role="tab" aria-selected="true">Bulk queue</button>
-                <button class="seg-btn" type="button" id="leadModeSingle" role="tab" aria-selected="false">Single test</button>
-              </div>
-              <div class="lead-mode-actions">
-                <button class="secondary" type="button" id="loadFromCrm" title="Load existing CRM leads into the intake list">Load from CRM</button>
-                <button class="secondary" type="button" id="testSingle" title="Run the immediate call+SMS+email wave for the first lead only (does not queue full drip)">Test immediate wave</button>
+              <div class="editor-actions">
+                <button class="secondary" type="button" id="togglePlanEdit">Edit plan</button>
+                <button class="secondary" type="button" id="addStep">Add node</button>
+                <button class="secondary" type="button" id="aiGenerateAll">AI fill</button>
               </div>
             </div>
-
-            <div class="csv-import csv-grid">
-              <label class="file-pick">
-                Bulk CSV import
-                <input id="csvImport" type="file" accept=".csv,text/csv">
-              </label>
-              <button class="secondary mini" type="button" id="downloadCsvTemplate" title="Download a CSV template you can fill and re-upload">Template</button>
-              <button class="secondary mini" type="button" id="clearLeads">Clear</button>
-              <p class="setup-note" id="csvImportNote">CSV headers supported: name, company, email, phone. Upload only stages leads here. Nothing sends until you click Launch.</p>
+            <div class="timeline" id="touchMap"></div>
+            <div class="action-row plan-launch">
+              <button class="launch" type="button" id="launchCampaign">
+                <span>Launch live drip</span>
+                <small>Immediate call + SMS + email, then drip</small>
+              </button>
             </div>
-            <div class="lead-list" id="leadList"></div>
           </div>
+        </section>
 
-          <label id="agentWrap" class="agent-wrap hidden">
-            Retell agent
-            <select id="retellAgent"></select>
-          </label>
-
-          <div class="action-row action-row-top builder-actions">
-            <button class="secondary" type="button" id="previewCampaign" title="Generates your Touch map (call/SMS/email steps + timing) from the campaign prompt. No messages are sent until you launch.">Generate plan</button>
-            <button class="secondary" type="button" id="jumpToPlan" title="Scroll to Touch map">Review Touch map</button>
-          </div>
-          <button class="launch launch-wide" type="button" id="launchCampaignTop">
-            <span>Launch live drip</span>
-            <small>Immediate call + SMS + email, then drip</small>
-          </button>
-        </form>
-
-        <div class="panel hero-panel">
-          <p class="eyebrow">Live sequence</p>
-          <h2 id="campaignName">Awaiting campaign</h2>
-          <p id="campaignSummary">Your generated funnel plan will appear here with an immediate all-channel launch wave and follow-up drip synchronized into the CRM.</p>
-          <div class="channel-row">
-            <span>Email</span>
-            <span>SMS</span>
-            <span>AI Call</span>
-            <span>CRM</span>
-          </div>
-        </div>
-
-        <div class="panel touch-panel">
-          <div class="section-title compact">
+        <section class="view" data-view-panel="activity">
+          <div class="view-head">
             <div>
-              <p class="eyebrow">Automation plan</p>
-              <h2>Touch map</h2>
-            </div>
-            <div class="editor-actions">
-              <button class="secondary" type="button" id="togglePlanEdit">Edit plan</button>
-              <button class="secondary" type="button" id="addStep">Add node</button>
-              <button class="secondary" type="button" id="aiGenerateAll">AI fill</button>
+              <p class="eyebrow">Activity</p>
+              <h2>Timeline</h2>
             </div>
           </div>
-          <div class="timeline" id="touchMap"></div>
-          <div class="action-row plan-launch">
-            <button class="launch" type="button" id="launchCampaign">
-              <span>Launch live drip</span>
-              <small>Immediate call + SMS + email, then drip</small>
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <section class="crm" id="crmSection">
-        <div class="section-title">
-          <div>
-            <p class="eyebrow">CRM</p>
-            <h2>Pipeline and activity</h2>
-          </div>
-          <button class="secondary" id="refreshCrm" type="button">Refresh</button>
-        </div>
-        <div class="panel" id="analyticsCard" style="margin-bottom:12px;"></div>
-        <div class="crm-grid">
           <div class="panel">
-            <h3>Leads</h3>
-            <div id="crmLeads" class="crm-list"></div>
-          </div>
-          <div class="panel">
-            <h3>Activity feed</h3>
             <div id="activityFeed" class="activity-feed"></div>
             <div class="feed-footer">
               <p class="setup-note" id="activityPagingNote"></p>
               <button class="secondary" id="loadMoreActivity" type="button">Load more</button>
             </div>
           </div>
-        </div>
+        </section>
+
+        <section class="view" data-view-panel="settings">
+          <form class="panel setup-panel setup-top is-collapsed" id="settingsForm">
+            <div class="section-title compact">
+              <div>
+                <p class="eyebrow">Provider setup</p>
+                <h2>Connect live channels</h2>
+              </div>
+              <div class="editor-actions">
+                <button class="secondary" type="button" id="toggleSettings">Expand</button>
+                <button class="secondary settings-save" type="submit">Save</button>
+              </div>
+            </div>
+            <p class="setup-note" id="settingsSummary">Live channel setup summary will appear here.</p>
+            <div class="setup-grid settings-body">
+              <label>
+                Resend API key
+                <input id="RESEND_API_KEY" type="password" autocomplete="off" placeholder="Leave blank to keep existing">
+              </label>
+              <label>
+                Email from
+                <input id="EMAIL_FROM" placeholder="Drip Funnel <you@domain.com>">
+              </label>
+              <label>
+                Claude API key
+                <input id="ANTHROPIC_API_KEY" type="password" autocomplete="off" placeholder="Leave blank to keep existing">
+              </label>
+              <label>
+                Telnyx API key
+                <input id="TELNYX_API_KEY" type="password" autocomplete="off" placeholder="Leave blank to keep existing">
+              </label>
+              <label>
+                Telnyx from number
+                <input id="TELNYX_FROM_NUMBER" placeholder="+15555550100">
+              </label>
+              <label>
+                Twilio SID
+                <input id="TWILIO_ACCOUNT_SID" type="password" autocomplete="off" placeholder="Optional fallback">
+              </label>
+              <label>
+                Twilio auth token
+                <input id="TWILIO_AUTH_TOKEN" type="password" autocomplete="off" placeholder="Optional fallback">
+              </label>
+              <label>
+                Twilio from number
+                <input id="TWILIO_FROM_NUMBER" placeholder="+15555550100">
+              </label>
+              <label>
+                Retell API key
+                <input id="RETELL_API_KEY" type="password" autocomplete="off" placeholder="Leave blank to keep existing">
+              </label>
+              <label>
+                Retell from number
+                <input id="RETELL_FROM_NUMBER" placeholder="+15555550100">
+              </label>
+              <label>
+                Retell agent ID
+                <input id="RETELL_AGENT_ID" placeholder="Optional, or choose below">
+              </label>
+              <label>
+                Convex URL
+                <input id="CONVEX_URL" placeholder="https://your-deploy.convex.cloud">
+              </label>
+              <label>
+                Convex deploy key
+                <input id="CONVEX_DEPLOY_KEY" type="password" autocomplete="off" placeholder="Leave blank to keep existing">
+              </label>
+            </div>
+            <p class="setup-note settings-body" id="settingsNote">Keys are stored locally in this project folder. No channel runs in fake-send mode.</p>
+          </form>
+        </section>
       </section>
     </main>
 
@@ -300,6 +394,7 @@
           <button class="icon-button" type="button" id="closeLeadEditor" title="Close">x</button>
         </div>
         <input id="leadEditorId" type="hidden">
+        <div class="lead-intel" id="leadIntelPanel"></div>
         <div class="field-grid">
           <label>
             Name
@@ -357,10 +452,14 @@
           Notes
           <textarea id="leadEditorNotes" rows="6"></textarea>
         </label>
-        <button class="launch" type="submit">
-          <span>Save lead</span>
-          <small>Update CRM record</small>
-        </button>
+        <div class="action-row">
+          <button class="secondary danger-soft" type="button" id="manualOptOut">Opt out lead</button>
+          <button class="secondary" type="button" id="scoreLeadAi">Refresh AI score</button>
+          <button class="launch" type="submit">
+            <span>Save lead</span>
+            <small>Update CRM record</small>
+          </button>
+        </div>
       </form>
     </div>
 

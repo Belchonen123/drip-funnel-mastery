@@ -8,7 +8,14 @@ const state = {
   leadMode: "bulk",
   activityCursor: 0,
   activityNextCursor: 0,
-  planGenerationPromise: null
+  planGenerationPromise: null,
+  crmDb: { campaigns: [], leads: [], activities: [] },
+  analytics: null,
+  currentView: "dashboard",
+  leadSearch: "",
+  leadStageFilter: "",
+  leadSortDesc: true,
+  dnc: []
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -229,6 +236,43 @@ function importLeads(leads) {
 
 function badge(channel) {
   return `<span class="badge ${escapeHtml(channel)}">${escapeHtml(channel)}</span>`;
+}
+
+function titleCase(value) {
+  return String(value || "")
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+function percent(value) {
+  return `${Math.round(Number(value || 0) * 100)}%`;
+}
+
+function compactDate(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+function chipClass(value) {
+  const text = String(value || "").toLowerCase();
+  if (["hot", "ready", "negotiate", "evaluate"].includes(text)) return "chip-green";
+  if (["warming", "explore"].includes(text)) return "chip-indigo";
+  if (["cooling", "stalled"].includes(text)) return "chip-amber";
+  if (["opted out", "optout", "lost"].includes(text)) return "chip-red";
+  return "chip-blue";
+}
+
+function aiChips(lead) {
+  const chips = [];
+  if (lead.aiStage) {
+    chips.push(`<span class="chip ${chipClass(lead.aiStage)}" title="${escapeHtml(lead.aiReason || `Confidence ${Math.round(Number(lead.aiConfidence || 0) * 100)}%`)}">${escapeHtml(titleCase(lead.aiStage))}</span>`);
+  }
+  if (lead.aiIntent) {
+    chips.push(`<span class="chip ${chipClass(lead.aiIntent)}" title="${escapeHtml(lead.aiReason || `Confidence ${Math.round(Number(lead.aiConfidence || 0) * 100)}%`)}">${escapeHtml(titleCase(lead.aiIntent))}</span>`);
+  }
+  return chips.join(" ") || `<span class="chip">Unscored</span>`;
 }
 
 function renderStatus(status) {
@@ -594,13 +638,15 @@ async function autoFillTouchMapFromPlan(sourceStatus, button) {
 }
 
 function activityMarkup(activity) {
+  const fullText = String(activity.detail || activity.body || "");
+  const excerpt = fullText.slice(0, 220);
   return `
-    <article class="activity" data-activity-id="${escapeHtml(activity.id)}" tabindex="0" title="Edit touch">
+    <article class="activity activity-${escapeHtml(activity.channel || "crm")}" data-activity-id="${escapeHtml(activity.id)}" tabindex="0" title="Edit touch">
       ${badge(activity.channel)}
       <div>
-        <h3>${escapeHtml(activity.title)}</h3>
-        <p>${lineBreaks(activity.detail || activity.body)}</p>
-        <p class="activity-meta">${escapeHtml(activity.provider || "crm")}${activity.dueAt ? ` - due ${escapeHtml(activity.dueAt)}` : ""}</p>
+        <h3>${escapeHtml(activity.title || "Activity")}</h3>
+        <p>${lineBreaks(excerpt)}${fullText.length > 220 ? "..." : ""}</p>
+        <p class="activity-meta">${escapeHtml(activity.provider || "crm")}${activity.dueAt ? ` - due ${escapeHtml(compactDate(activity.dueAt))}` : ""}</p>
       </div>
       <span class="activity-status">${escapeHtml(activity.status)}</span>
     </article>
@@ -640,49 +686,40 @@ function leadBadges(lead) {
   return badges.length ? `<div class="metric-row">${badges.join("")}</div>` : "";
 }
 
-function renderAnalytics(a) {
+function renderKpiStrip(a) {
   const card = $("#analyticsCard");
   if (!card) return;
   const t = a.totals || {};
-  const channelRow = ["email", "sms", "call"].map((ch) => {
-    const b = (a.byChannel && a.byChannel[ch]) || {};
-    return `<span title="${ch}">${ch}: ${b.delivered || 0}✓ / ${b.replied || 0}↩ / ${b.failed || 0}✗</span>`;
-  }).join("");
   card.innerHTML = `
-    <h3>Engagement</h3>
-    <div class="metric-row">
-      <span>${t.leads || 0} leads</span>
-      <span>${t.replied || 0} replied (${Math.round((t.replyRate || 0) * 100)}%)</span>
-      <span>${t.hotLeads || 0} hot</span>
-      <span>${t.optedOut || 0} opted out (${Math.round((t.optOutRate || 0) * 100)}%)</span>
-    </div>
-    <div class="metric-row">${channelRow}</div>
+    <article class="kpi-card"><span>Total leads</span><strong>${escapeHtml(t.leads || 0)}</strong></article>
+    <article class="kpi-card"><span>Reply rate</span><strong>${escapeHtml(percent(t.replyRate))}</strong></article>
+    <article class="kpi-card"><span>Hot leads</span><strong>${escapeHtml(t.hotLeads || 0)}</strong></article>
+    <article class="kpi-card"><span>Opt-out rate</span><strong>${escapeHtml(percent(t.optOutRate))}</strong></article>
   `;
 }
 
 function renderAnalyticsDashboard(a) {
-  const card = $("#analyticsCard");
-  if (!card) return;
-  const t = a.totals || {};
-  const channelRow = ["email", "sms", "call"].map((ch) => {
+  state.analytics = a;
+  renderKpiStrip(a);
+  const breakdown = $("#channelBreakdown");
+  if (!breakdown) return;
+  const rows = ["email", "sms", "call"].map((ch) => {
     const b = (a.byChannel && a.byChannel[ch]) || {};
-    return `<span title="${ch}"><strong>${ch}</strong> ${b.delivered || 0} sent / ${b.replied || 0} replied / ${b.failed || 0} failed</span>`;
+    return `
+      <tr>
+        <td><span class="chip ${ch}">${escapeHtml(channelLabel(ch))}</span></td>
+        <td>${escapeHtml(b.delivered || 0)}</td>
+        <td>${escapeHtml(b.replied || 0)}</td>
+        <td>${escapeHtml(b.failed || 0)}</td>
+        <td>${escapeHtml(percent(b.replyRate || 0))}</td>
+      </tr>
+    `;
   }).join("");
-  card.innerHTML = `
-    <div class="analytics-head">
-      <div>
-        <p class="eyebrow">Engagement</p>
-        <h3>Live pipeline pulse</h3>
-      </div>
-      <span>${Math.round((t.replyRate || 0) * 100)}% reply rate</span>
-    </div>
-    <div class="analytics-grid">
-      <span class="metric"><strong>${t.leads || 0}</strong> leads</span>
-      <span class="metric"><strong>${t.replied || 0}</strong> replied</span>
-      <span class="metric"><strong>${t.hotLeads || 0}</strong> hot</span>
-      <span class="metric"><strong>${t.optedOut || 0}</strong> opted out</span>
-    </div>
-    <div class="metric-row">${channelRow}</div>
+  breakdown.innerHTML = `
+    <table class="data-table channel-table">
+      <thead><tr><th>Channel</th><th>Delivered</th><th>Replies</th><th>Failed</th><th>Reply rate</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
   `;
 }
 
@@ -693,71 +730,185 @@ async function loadAnalytics() {
   } catch { /* analytics is best-effort */ }
 }
 
-function renderCrm(db) {
-  $("#crmLeads").innerHTML = (db.leads || []).map((lead) => `
-    <article class="crm-card${lead.optedOut ? " is-optedout" : ""}" data-lead-id="${escapeHtml(lead.id)}" tabindex="0" title="Edit lead">
-      <h3>${escapeHtml(lead.name)}</h3>
-      <p>${escapeHtml(lead.company)}</p>
-      <div class="metric-row">
-        <span>${escapeHtml(lead.stage)}</span>
-        <span>Score ${escapeHtml(lead.score)}</span>
-        <span>${escapeHtml(lead.nextAction || "No next action")}</span>
-        ${lead.owner ? `<span>${escapeHtml(lead.owner)}</span>` : ""}
-        ${lead.source ? `<span>${escapeHtml(lead.source)}</span>` : ""}
-      </div>
-      ${leadBadges(lead)}
-      ${Array.isArray(lead.tags) && lead.tags.length ? `<div class="metric-row">${lead.tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div>` : ""}
-      <p>${escapeHtml(lead.email || "No email")} / ${escapeHtml(lead.phone || "No phone")}</p>
-      ${lead.notes ? `<p>${escapeHtml(lead.notes)}</p>` : ""}
-    </article>
-  `).join("") || `<p>No leads yet.</p>`;
-  bindLeadClicks();
-  loadAnalytics();
+function filteredLeads(leads) {
+  const query = state.leadSearch.trim().toLowerCase();
+  return leads.filter((lead) => {
+    const matchesText = !query || [lead.name, lead.email, lead.company, lead.phone]
+      .some((value) => String(value || "").toLowerCase().includes(query));
+    const matchesStage = !state.leadStageFilter || String(lead.stage || "New") === state.leadStageFilter;
+    return matchesText && matchesStage;
+  }).sort((a, b) => state.leadSortDesc
+    ? Number(b.score || 0) - Number(a.score || 0)
+    : Number(a.score || 0) - Number(b.score || 0));
+}
 
-  $("#activityFeed").innerHTML = (db.activities || []).slice(0, 40).map(activityMarkup).join("") || `<p>No activity yet.</p>`;
+function renderLeadStageOptions(leads) {
+  const select = $("#leadStageFilter");
+  if (!select) return;
+  const stages = [...new Set(leads.map((lead) => lead.stage || "New"))].sort();
+  const current = state.leadStageFilter;
+  select.innerHTML = `<option value="">All stages</option>` + stages.map((stage) => (
+    `<option value="${escapeHtml(stage)}">${escapeHtml(stage)}</option>`
+  )).join("");
+  select.value = current;
+}
+
+function renderLeadsTable(leads) {
+  const root = $("#crmLeads");
+  if (!root) return;
+  renderLeadStageOptions(leads);
+  const rows = filteredLeads(leads).map((lead) => `
+    <tr data-lead-id="${escapeHtml(lead.id)}" tabindex="0">
+      <td><div class="lead-main"><strong>${escapeHtml(lead.name || "Unnamed lead")}</strong><span>${escapeHtml(lead.company || "No company")} / ${escapeHtml(lead.email || "No email")}</span></div></td>
+      <td><span class="stage-pill">${escapeHtml(lead.stage || "New")}</span></td>
+      <td>${aiChips(lead)}</td>
+      <td>${lead.aiIntent ? `<span class="chip ${chipClass(lead.aiIntent)}" title="${escapeHtml(lead.aiReason || "")}">${escapeHtml(titleCase(lead.aiIntent))}</span>` : `<span class="chip">Unknown</span>`}</td>
+      <td><span class="score-cell">${escapeHtml(lead.score || 0)}</span></td>
+      <td>${escapeHtml(lead.nextAction || "No next action")}</td>
+      <td>${Array.isArray(lead.tags) && lead.tags.length ? lead.tags.map((tag) => `<span class="chip">${escapeHtml(tag)}</span>`).join(" ") : leadBadges(lead) || `<span class="chip">No tags</span>`}</td>
+      <td><button class="ai-score-button" type="button" data-ai-score-id="${escapeHtml(lead.id)}" title="Refresh AI score">Refresh</button></td>
+    </tr>
+  `).join("");
+  root.innerHTML = rows ? `
+    <table class="data-table leads-table">
+      <thead>
+        <tr>
+          <th>Lead</th><th>Stage</th><th>AI stage</th><th>AI intent</th>
+          <th><button class="text-button" type="button" data-sort-score>Score ${state.leadSortDesc ? "down" : "up"}</button></th>
+          <th>Next action</th><th>Tags</th><th>AI</th>
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>
+  ` : `<div class="empty-state"><strong>No matching leads</strong><span>Adjust filters or load leads from the CRM.</span></div>`;
+  bindLeadClicks();
+}
+
+function renderRecentActivity(activities) {
+  const root = $("#recentActivity");
+  if (!root) return;
+  root.innerHTML = activities.length
+    ? activities.slice(0, 8).map(activityMarkup).join("")
+    : `<div class="empty-state"><strong>No activity yet</strong><span>Provider events, replies, and queued touches will appear here.</span></div>`;
   bindActivityClicks();
+}
+
+function renderKanban(leads) {
+  const root = $("#pipelineBoard");
+  if (!root) return;
+  const groups = [
+    { label: "Queued", match: (lead) => /new|queued/i.test(lead.stage || "") },
+    { label: "In sequence", match: (lead) => /sequence|call/i.test(lead.stage || "") },
+    { label: "Replied", match: (lead) => Boolean(lead.replySentiment || lead.replyChannel) },
+    { label: "Hot", match: (lead) => lead.aiStage === "hot" || lead.aiStage === "ready" || Number(lead.score || 0) >= 70 },
+    { label: "Engaged", match: (lead) => /engaged|qualified|won/i.test(lead.stage || "") },
+    { label: "Opted out", match: (lead) => Boolean(lead.optedOut) }
+  ];
+  root.innerHTML = groups.map((group) => {
+    const items = leads.filter(group.match).slice(0, 25);
+    return `
+      <section class="kanban-column">
+        <header><h3>${escapeHtml(group.label)}</h3><span class="chip">${items.length}</span></header>
+        ${items.map((lead) => `
+          <article class="kanban-card" data-lead-id="${escapeHtml(lead.id)}" tabindex="0">
+            <strong>${escapeHtml(lead.name || "Unnamed lead")}</strong>
+            <p>${escapeHtml(lead.company || lead.email || "No company")}</p>
+            <div class="metric-row"><span class="score-cell">${escapeHtml(lead.score || 0)}</span>${aiChips(lead)}</div>
+            <p>${escapeHtml(lead.nextAction || "No next action")}</p>
+          </article>
+        `).join("") || `<div class="empty-state compact-empty"><span>No leads</span></div>`}
+      </section>
+    `;
+  }).join("");
+  bindLeadClicks();
+}
+
+function renderDncList(list = state.dnc) {
+  const root = $("#dncList");
+  if (!root) return;
+  root.innerHTML = list.length ? list.map((lead) => `
+    <div class="suppression-row">
+      <strong>${escapeHtml(lead.name || "Unnamed lead")}</strong>
+      <p>${escapeHtml(lead.email || "No email")} / ${escapeHtml(lead.phone || "No phone")}</p>
+    </div>
+  `).join("") : `<div class="empty-state compact-empty"><span>No suppressed leads.</span></div>`;
+}
+
+async function loadDnc() {
+  try {
+    const result = await api("/api/dnc", { skipAuthPrompt: true });
+    state.dnc = Array.isArray(result.leads) ? result.leads : Array.isArray(result.items) ? result.items : Array.isArray(result) ? result : [];
+    renderDncList();
+  } catch {
+    renderDncList([]);
+  }
+}
+
+function currentRecommendationCampaignId() {
+  return (state.lastCampaign && state.lastCampaign.id)
+    || ((state.crmDb.campaigns || [])[0] && state.crmDb.campaigns[0].id)
+    || "";
+}
+
+async function renderRecommendations(campaignId = currentRecommendationCampaignId()) {
+  const root = $("#recommendationsPanel");
+  if (!root) return;
+  if (!campaignId) {
+    root.innerHTML = "Launch or load a campaign to see performance recommendations.";
+    return;
+  }
+  root.innerHTML = `<div class="recommendations-empty">Loading recommendations...</div>`;
+  try {
+    const data = await api(`/api/campaigns/${encodeURIComponent(campaignId)}/recommendations`, { skipAuthPrompt: true });
+    const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+    root.innerHTML = `
+      <div class="recommendation-list">
+        <article class="severity-info"><strong>${escapeHtml(data.summary || "Recommendation summary")}</strong><p>${escapeHtml(data.aiAdvice || "No AI advice yet. More activity will improve recommendations.")}</p></article>
+        ${warnings.length ? warnings.map((warning) => `
+          <article class="severity-${escapeHtml(warning.severity || "info")}">
+            <strong>${escapeHtml(titleCase(warning.severity || "info"))}</strong>
+            <p>${escapeHtml(warning.message || "")}</p>
+          </article>
+        `).join("") : `<article><p>No warnings. Campaign health looks steady.</p></article>`}
+      </div>
+    `;
+  } catch (error) {
+    root.innerHTML = `<div class="recommendations-empty">Recommendations unavailable: ${escapeHtml(error.message)}</div>`;
+  }
 }
 
 function renderCrmDashboard(db) {
   const leads = Array.isArray(db.leads) ? db.leads : [];
   const activities = Array.isArray(db.activities) ? db.activities : [];
-  $("#crmLeads").innerHTML = leads.length ? leads.map((lead) => `
-    <article class="crm-card${lead.optedOut ? " is-optedout" : ""}" data-lead-id="${escapeHtml(lead.id)}" tabindex="0" title="Edit lead">
-      <div class="crm-card-head">
-        <h3>${escapeHtml(lead.name || "Unnamed lead")}</h3>
-        <span class="stage-pill">${escapeHtml(lead.stage || "New")}</span>
-      </div>
-      <p>${escapeHtml(lead.company || "No company")} / ${escapeHtml(lead.email || "No email")} / ${escapeHtml(lead.phone || "No phone")}</p>
-      <div class="metric-row">
-        <span>Score ${escapeHtml(lead.score || 0)}</span>
-        <span>${escapeHtml(lead.nextAction || "No next action")}</span>
-        ${lead.owner ? `<span>${escapeHtml(lead.owner)}</span>` : ""}
-        ${lead.source ? `<span>${escapeHtml(lead.source)}</span>` : ""}
-      </div>
-      ${leadBadges(lead)}
-      ${Array.isArray(lead.tags) && lead.tags.length ? `<div class="metric-row">${lead.tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div>` : ""}
-      ${lead.notes ? `<p>${escapeHtml(lead.notes)}</p>` : ""}
-    </article>
-  `).join("") : `
-    <div class="empty-state compact-empty">
-      <strong>No CRM leads yet</strong>
-      <span>Import leads or launch a drip to populate the pipeline.</span>
-    </div>
-  `;
-  bindLeadClicks();
+  state.crmDb = { ...db, leads, activities };
+  renderLeadsTable(leads);
+  renderKanban(leads);
+  renderRecentActivity(activities);
+  renderDncList();
   loadAnalytics();
-
   $("#activityFeed").innerHTML = activities.length
     ? activities.slice(0, 40).map(activityMarkup).join("")
     : `<div class="empty-state compact-empty"><strong>No activity yet</strong><span>Provider events, replies, and queued touches will appear here.</span></div>`;
   bindActivityClicks();
+  renderRecommendations();
 }
-
 function bindLeadClicks() {
   document.querySelectorAll("[data-lead-id]").forEach((item) => {
     item.addEventListener("click", () => openLeadEditor(item.dataset.leadId));
     item.addEventListener("keydown", (event) => {
       if (event.key === "Enter") openLeadEditor(item.dataset.leadId);
+    });
+  });
+  document.querySelectorAll("[data-ai-score-id]").forEach((button) => {
+    button.addEventListener("click", async (event) => {
+      event.stopPropagation();
+      await scoreLeadWithAi(button.dataset.aiScoreId, button);
+    });
+  });
+  document.querySelectorAll("[data-sort-score]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.leadSortDesc = !state.leadSortDesc;
+      renderLeadsTable(state.crmDb.leads || []);
     });
   });
 }
@@ -776,6 +927,19 @@ async function openLeadEditor(leadId) {
   $("#leadEditorTags").value = (lead.tags || []).join(", ");
   $("#leadEditorNextAction").value = lead.nextAction || "";
   $("#leadEditorNotes").value = lead.notes || "";
+  const intel = $("#leadIntelPanel");
+  if (intel) {
+    const enrichment = [lead.title, lead.industry, lead.companySize, lead.linkedin ? `<a href="${escapeHtml(lead.linkedin)}" target="_blank" rel="noopener">LinkedIn</a>` : ""].filter(Boolean).join(" / ");
+    intel.innerHTML = `
+      <div class="metric-row">
+        ${aiChips(lead)}
+        <span class="chip">Confidence ${escapeHtml(Math.round(Number(lead.aiConfidence || 0) * 100))}%</span>
+        ${lead.optedOut ? `<span class="chip chip-red">Opted out</span>` : ""}
+      </div>
+      ${lead.aiReason ? `<p><strong>AI reason:</strong> ${escapeHtml(lead.aiReason)}</p>` : `<p>No AI reason yet. Refresh AI score after a reply lands.</p>`}
+      ${enrichment ? `<p><strong>Enrichment:</strong> ${enrichment}${lead.enrichedAt ? ` / ${escapeHtml(compactDate(lead.enrichedAt))}` : ""}</p>` : `<p>Clearbit enrichment has not added firmographic data for this lead yet.</p>`}
+    `;
+  }
   $("#leadModal").classList.remove("hidden");
 }
 
@@ -902,8 +1066,79 @@ async function refreshCrm(options = {}) {
   const skipAuthPrompt = Boolean(options.skipAuthPrompt);
   const db = await api("/api/crm", { skipAuthPrompt });
   renderCrmDashboard(db);
+  loadDnc();
   loadTemplates({ skipAuthPrompt });
   loadActivityPage(true, { skipAuthPrompt });
+}
+
+function showView(view) {
+  state.currentView = view || "dashboard";
+  document.querySelectorAll("[data-view-panel]").forEach((panel) => {
+    panel.classList.toggle("is-active", panel.dataset.viewPanel === state.currentView);
+  });
+  document.querySelectorAll("[data-view]").forEach((button) => {
+    button.classList.toggle("is-active", button.dataset.view === state.currentView);
+  });
+}
+
+function initNav() {
+  document.querySelectorAll("[data-view]").forEach((button) => {
+    button.addEventListener("click", () => showView(button.dataset.view));
+  });
+  document.querySelectorAll("[data-jump-view]").forEach((button) => {
+    button.addEventListener("click", () => showView(button.dataset.jumpView));
+  });
+  const search = $("#leadSearch");
+  if (search) {
+    search.addEventListener("input", () => {
+      state.leadSearch = search.value;
+      renderLeadsTable(state.crmDb.leads || []);
+    });
+  }
+  const stage = $("#leadStageFilter");
+  if (stage) {
+    stage.addEventListener("change", () => {
+      state.leadStageFilter = stage.value;
+      renderLeadsTable(state.crmDb.leads || []);
+    });
+  }
+}
+
+async function scoreLeadWithAi(leadId, button) {
+  if (!leadId) return;
+  const original = button ? button.textContent : "";
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Scoring";
+  }
+  try {
+    await api(`/api/leads/${encodeURIComponent(leadId)}/ai-score`, { method: "POST" });
+    await refreshCrm({ skipAuthPrompt: true });
+    notify("AI score refreshed.", { type: "success" });
+  } catch (error) {
+    notify(error.message, { type: "error" });
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  }
+}
+
+async function rescoreEndpoint(path, button, label) {
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = "Scoring";
+  try {
+    await api(path, { method: "POST" });
+    await refreshCrm({ skipAuthPrompt: true });
+    notify(label, { type: "success" });
+  } catch (error) {
+    notify(error.message, { type: "error" });
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
 }
 
 function currentBrief() {
@@ -1164,6 +1399,7 @@ function connectLiveUpdates() {
 }
 
 async function boot() {
+  initNav();
   addLead();
   const health = await api("/api/health");
   renderStatus(health.status);
@@ -1175,12 +1411,17 @@ async function boot() {
   ]);
   connectLiveUpdates();
   setLeadMode("bulk");
+  showView("dashboard");
 }
 
 $("#addLead").addEventListener("click", () => addLead());
 $("#leadModeBulk").addEventListener("click", () => setLeadMode("bulk"));
 $("#leadModeSingle").addEventListener("click", () => setLeadMode("single"));
 $("#refreshCrm").addEventListener("click", refreshCrm);
+$("#refreshDnc").addEventListener("click", loadDnc);
+$("#refreshRecommendations").addEventListener("click", () => renderRecommendations());
+$("#rescoreAll").addEventListener("click", (event) => rescoreEndpoint("/api/leads/rescore", event.currentTarget, "Lead scores refreshed."));
+$("#aiScoreAll").addEventListener("click", (event) => rescoreEndpoint("/api/leads/ai-score-all", event.currentTarget, "AI lead scoring refreshed."));
 $("#loadMoreActivity").addEventListener("click", async () => {
   try {
     await loadActivityPage(false);
@@ -1190,6 +1431,21 @@ $("#loadMoreActivity").addEventListener("click", async () => {
 });
 $("#closeEditor").addEventListener("click", closeActivityEditor);
 $("#closeLeadEditor").addEventListener("click", closeLeadEditor);
+$("#manualOptOut").addEventListener("click", async () => {
+  const leadId = $("#leadEditorId").value;
+  if (!leadId) return;
+  const confirmed = await confirmAction("Mark this lead as opted out and suppress future touches?", { title: "Opt out lead?", confirmLabel: "Opt out", danger: true });
+  if (!confirmed) return;
+  try {
+    await api(`/api/leads/${encodeURIComponent(leadId)}/optout`, { method: "POST" });
+    await refreshCrm({ skipAuthPrompt: true });
+    closeLeadEditor();
+    notify("Lead opted out.", { type: "success" });
+  } catch (error) {
+    notify(error.message, { type: "error" });
+  }
+});
+$("#scoreLeadAi").addEventListener("click", (event) => scoreLeadWithAi($("#leadEditorId").value, event.currentTarget));
 $("#rewriteActivityTop").addEventListener("click", () => rewriteCurrentActivity($("#rewriteActivityTop")));
 $("#toggleSettings").addEventListener("click", () => {
   const panel = $("#settingsForm");
@@ -1558,3 +1814,4 @@ $("#campaignTemplate").addEventListener("change", () => {
   }
   applyTemplate(id);
 });
+
