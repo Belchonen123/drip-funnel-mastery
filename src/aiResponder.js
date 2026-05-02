@@ -107,7 +107,21 @@ async function askClaude({ lead, campaign, replyText, history }) {
  * Top-level: decide + (maybe) send. Returns a result object the caller can
  * log. Always returns; never throws.
  */
-async function maybeRespond({ db, lead, campaign, channel, replyText, sendSms, sendEmail }) {
+function lastOutboundEmailSubject(db, leadId) {
+  const acts = (db.activities || []).filter((a) => (
+    a.leadId === leadId && a.channel === "email" && a.subject &&
+    ["sent", "started"].includes(a.status)
+  ));
+  return acts.length ? acts[0].subject : "";
+}
+
+function buildReplySubject({ inboundSubject, lastSubject, campaignName }) {
+  const base = String(inboundSubject || lastSubject || campaignName || "Following up").trim();
+  const cleaned = base.replace(/^\s*(re|fwd?):\s*/i, "").trim();
+  return `Re: ${cleaned || "your message"}`.slice(0, 200);
+}
+
+async function maybeRespond({ db, lead, campaign, channel, replyText, sendSms, sendEmail, inboundSubject = "" }) {
   if (!isEnabled()) return { action: "skipped", reason: "AI_AUTORESPONDER not enabled (set AI_AUTORESPONDER=1 + ANTHROPIC_API_KEY)" };
   if (!lead) return { action: "skipped", reason: "no lead match (inbound from unknown number/email)" };
   if (channel !== "sms" && channel !== "email") return { action: "skipped", reason: `channel ${channel} not supported` };
@@ -134,13 +148,22 @@ async function maybeRespond({ db, lead, campaign, channel, replyText, sendSms, s
 
   if (decision.action !== "send") return decision;
 
-  // Send via the requested channel.
+  // Build the outgoing step. For email, compute a "Re: ..." subject so the
+  // reply lands in the right thread and doesn't look like a generic auto-msg.
   const step = { channel, body: decision.message, title: "AI auto-response" };
+  if (channel === "email") {
+    step.subject = buildReplySubject({
+      inboundSubject,
+      lastSubject: lastOutboundEmailSubject(db, lead.id),
+      campaignName: effectiveCampaign.name
+    });
+  }
+
   let result;
   try {
     result = channel === "sms"
-      ? await sendSms({ campaign, lead, step })
-      : await sendEmail({ campaign, lead, step });
+      ? await sendSms({ campaign: effectiveCampaign, lead, step })
+      : await sendEmail({ campaign: effectiveCampaign, lead, step });
   } catch (error) {
     return { action: "handoff", reason: `send threw: ${error.message}` };
   }
@@ -148,6 +171,7 @@ async function maybeRespond({ db, lead, campaign, channel, replyText, sendSms, s
     action: "send",
     message: decision.message,
     reason: decision.reason,
+    subject: step.subject,
     sendStatus: result && result.status,
     sendDetail: result && result.detail,
     providerId: result && result.id
@@ -173,4 +197,4 @@ function status() {
   };
 }
 
-module.exports = { maybeRespond, isEnabled, countAiTurns, recentConversation, status };
+module.exports = { maybeRespond, isEnabled, countAiTurns, recentConversation, status, buildReplySubject, lastOutboundEmailSubject };

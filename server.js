@@ -462,7 +462,7 @@ function parseFormBody(text) {
   return out;
 }
 
-async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumber, useAi = true }) {
+async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumber, useAi = true, inboundSubject = "" }) {
   const campaign = lead && lead.id
     ? db.campaigns.find((c) => db.activities.some((a) => a.leadId === lead.id && a.campaignId === c.id))
     : null;
@@ -590,7 +590,7 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
     try {
       const campaign = findCampaignForLead(db, lead);
       const aiResult = await aiResponder.maybeRespond({
-        db, lead, campaign, channel, replyText: text, sendSms, sendEmail
+        db, lead, campaign, channel, replyText: text, sendSms, sendEmail, inboundSubject
       });
       aiAction = aiResult.action;
       aiReason = aiResult.reason || "";
@@ -600,8 +600,9 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
           campaignId: campaign ? campaign.id : null,
           leadId: lead.id,
           channel,
-          title: "AI auto-response",
+          title: aiResult.subject || "AI auto-response",
           body: aiResult.message,
+          subject: aiResult.subject || "",
           scheduledFor: "auto",
           status: aiResult.sendStatus || "sent",
           provider: "ai_responder",
@@ -1546,7 +1547,8 @@ async function handleApi(req, res, url) {
     }
     const leadIndex = db.leads.findIndex((l) => l.email && fromAddress && l.email.toLowerCase() === fromAddress.toLowerCase());
     const lead = leadIndex >= 0 ? db.leads[leadIndex] : null;
-    const result = await applyReplyToLead({ db, lead, channel: "email", text: cleanText, providerId: messageId, fromNumber: fromAddress });
+    const inboundSubject = String(payload.subject || payload.Subject || "").slice(0, 200);
+    const result = await applyReplyToLead({ db, lead, channel: "email", text: cleanText, providerId: messageId, fromNumber: fromAddress, inboundSubject });
     await writeDbAndSync(db);
     return json(res, 200, { ok: true, intent: result.classification.intent, pausedCount: result.pausedCount });
   }
@@ -1592,8 +1594,9 @@ async function handleApi(req, res, url) {
     const db = await readDb();
     const lead = db.leads.find((l) => l.id === leadId);
     if (!lead) return json(res, 404, { error: "Lead not found" });
+    const inboundSubject = String(payload.subject || "").slice(0, 200);
     const result = await applyReplyToLead({
-      db, lead, channel, text, providerId: `test_${Date.now()}`, fromNumber: lead.phone || lead.email
+      db, lead, channel, text, providerId: `test_${Date.now()}`, fromNumber: lead.phone || lead.email, inboundSubject
     });
     await writeDbAndSync(db);
     return json(res, 200, {
