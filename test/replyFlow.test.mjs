@@ -1,0 +1,86 @@
+import { describe, it, expect } from "vitest";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const { applyReplyToLead, normalizePhone, findLeadByPhone } = require("../server");
+
+function makeDb() {
+  return {
+    leads: [
+      { id: "lead_1", name: "Ada", phone: "+1 (555) 123-4567", email: "", stage: "In sequence" }
+    ],
+    activities: [
+      { id: "a1", leadId: "lead_1", channel: "email", status: "queued", body: "x" },
+      { id: "a2", leadId: "lead_1", channel: "sms", status: "queued", body: "x" },
+      { id: "a3", leadId: "lead_1", channel: "call", status: "started", body: "x" },
+      { id: "a4", leadId: "other", channel: "email", status: "queued", body: "x" }
+    ]
+  };
+}
+
+describe("normalizePhone / findLeadByPhone", () => {
+  it("strips formatting before matching", () => {
+    const db = makeDb();
+    expect(normalizePhone("+1 (555) 123-4567")).toBe("+15551234567");
+    expect(findLeadByPhone(db.leads, "5551234567")).toBe(-1);
+    expect(findLeadByPhone(db.leads, "+15551234567")).toBe(0);
+  });
+});
+
+describe("applyReplyToLead - opt-out", () => {
+  it("flags lead, suppresses queued activities, leaves other leads alone", () => {
+    const db = makeDb();
+    const result = applyReplyToLead({ db, lead: db.leads[0], channel: "sms", text: "STOP", providerId: "SMx", fromNumber: "+15551234567" });
+
+    expect(result.classification.intent).toBe("opt_out");
+    expect(result.pausedCount).toBe(2);
+    expect(db.leads[0].optedOut).toBe(true);
+    expect(db.leads[0].stage).toBe("Opted out");
+
+    const byId = Object.fromEntries(db.activities.filter((a) => a.id).map((a) => [a.id, a]));
+    expect(byId.a1.status).toBe("paused_optout");
+    expect(byId.a2.status).toBe("paused_optout");
+    expect(byId.a3.status).toBe("started"); // already in-flight, untouched
+    expect(byId.a4.status).toBe("queued"); // unrelated lead, untouched
+
+    // Inbound reply itself is logged at top of timeline.
+    expect(db.activities[0].title).toMatch(/Inbound sms reply/);
+    expect(db.activities[0].channel).toBe("sms");
+  });
+});
+
+describe("applyReplyToLead - interested", () => {
+  it("marks Hot lead and pauses for human handoff", () => {
+    const db = makeDb();
+    const result = applyReplyToLead({ db, lead: db.leads[0], channel: "sms", text: "Yes please", providerId: "SMx", fromNumber: "+15551234567" });
+
+    expect(result.classification.intent).toBe("interested");
+    expect(db.leads[0].stage).toBe("Hot lead");
+    expect(db.leads[0].optedOut).toBeUndefined();
+    expect(result.pausedCount).toBe(2);
+    const byId = Object.fromEntries(db.activities.filter((a) => a.id).map((a) => [a.id, a]));
+    expect(byId.a1.status).toBe("paused_replied_interested");
+  });
+});
+
+describe("applyReplyToLead - unknown", () => {
+  it("logs reply but does not pause queued activities", () => {
+    const db = makeDb();
+    const result = applyReplyToLead({ db, lead: db.leads[0], channel: "sms", text: "huh?", providerId: "SMx", fromNumber: "+15551234567" });
+
+    expect(result.classification.intent).toBe("unknown");
+    expect(result.pausedCount).toBe(0);
+    const byId = Object.fromEntries(db.activities.filter((a) => a.id).map((a) => [a.id, a]));
+    expect(byId.a1.status).toBe("queued");
+    expect(db.leads[0].stage).toBe("Replied");
+  });
+});
+
+describe("applyReplyToLead - unmatched lead", () => {
+  it("still logs the inbound reply with leadId null", () => {
+    const db = makeDb();
+    const result = applyReplyToLead({ db, lead: null, channel: "sms", text: "hello", providerId: "SMx", fromNumber: "+19999999999" });
+    expect(result.classification.intent).toBe("unknown");
+    expect(db.activities[0].leadId).toBeNull();
+    expect(db.activities[0].title).toMatch(/no matching lead/);
+  });
+});
