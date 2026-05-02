@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node server.js",
     "check": "node --check server.js && node --check src/campaignEngine.js && node --check src/providerClients.js",
+    "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest"
@@ -27,7 +28,9 @@
     "zod": "^4.4.2"
   },
   "devDependencies": {
+    "@types/node": "^25.6.0",
     "eslint": "^9.0.0",
+    "typescript": "^6.0.3",
     "vitest": "^2.0.0"
   }
 }

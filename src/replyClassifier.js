@@ -83,6 +83,10 @@ function isOptOut(text) {
 // Optional AI fallback: only invoked for "unknown" replies and only when an
 // API key is available. Returns the regex result on any failure so the
 // pipeline never blocks on AI.
+/**
+ * @param {string} text
+ * @param {{ campaign?: any, lead?: any }} [ctx]
+ */
 async function classifyReplyWithAi(text, { campaign, lead } = {}) {
   const base = classifyReply(text);
   if (base.intent !== "unknown") return base;
