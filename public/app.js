@@ -545,9 +545,45 @@ async function loadActivityPage(reset = false) {
   $("#loadMoreActivity").textContent = result.nextCursor === null ? "End of feed" : "Load more";
 }
 
+function leadBadges(lead) {
+  const badges = [];
+  if (lead.optedOut) badges.push(`<span class="badge badge-optout" title="Opted out">DNC</span>`);
+  if (lead.replySentiment === "interested") badges.push(`<span class="badge badge-hot" title="Replied YES">HOT</span>`);
+  if (lead.replySentiment === "declined") badges.push(`<span class="badge badge-cold" title="Replied NO">DECLINED</span>`);
+  if (lead.replyChannel) badges.push(`<span class="badge badge-reply">replied via ${escapeHtml(lead.replyChannel)}</span>`);
+  return badges.length ? `<div class="metric-row">${badges.join("")}</div>` : "";
+}
+
+function renderAnalytics(a) {
+  const card = $("#analyticsCard");
+  if (!card) return;
+  const t = a.totals || {};
+  const channelRow = ["email", "sms", "call"].map((ch) => {
+    const b = (a.byChannel && a.byChannel[ch]) || {};
+    return `<span title="${ch}">${ch}: ${b.delivered || 0}✓ / ${b.replied || 0}↩ / ${b.failed || 0}✗</span>`;
+  }).join("");
+  card.innerHTML = `
+    <h3>Engagement</h3>
+    <div class="metric-row">
+      <span>${t.leads || 0} leads</span>
+      <span>${t.replied || 0} replied (${Math.round((t.replyRate || 0) * 100)}%)</span>
+      <span>${t.hotLeads || 0} hot</span>
+      <span>${t.optedOut || 0} opted out (${Math.round((t.optOutRate || 0) * 100)}%)</span>
+    </div>
+    <div class="metric-row">${channelRow}</div>
+  `;
+}
+
+async function loadAnalytics() {
+  try {
+    const data = await api("/api/analytics");
+    renderAnalytics(data);
+  } catch { /* analytics is best-effort */ }
+}
+
 function renderCrm(db) {
   $("#crmLeads").innerHTML = (db.leads || []).map((lead) => `
-    <article class="crm-card" data-lead-id="${escapeHtml(lead.id)}" tabindex="0" title="Edit lead">
+    <article class="crm-card${lead.optedOut ? " is-optedout" : ""}" data-lead-id="${escapeHtml(lead.id)}" tabindex="0" title="Edit lead">
       <h3>${escapeHtml(lead.name)}</h3>
       <p>${escapeHtml(lead.company)}</p>
       <div class="metric-row">
@@ -557,12 +593,14 @@ function renderCrm(db) {
         ${lead.owner ? `<span>${escapeHtml(lead.owner)}</span>` : ""}
         ${lead.source ? `<span>${escapeHtml(lead.source)}</span>` : ""}
       </div>
+      ${leadBadges(lead)}
       ${Array.isArray(lead.tags) && lead.tags.length ? `<div class="metric-row">${lead.tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div>` : ""}
       <p>${escapeHtml(lead.email || "No email")} / ${escapeHtml(lead.phone || "No phone")}</p>
       ${lead.notes ? `<p>${escapeHtml(lead.notes)}</p>` : ""}
     </article>
   `).join("") || `<p>No leads yet.</p>`;
   bindLeadClicks();
+  loadAnalytics();
 
   $("#activityFeed").innerHTML = (db.activities || []).slice(0, 40).map(activityMarkup).join("") || `<p>No activity yet.</p>`;
   bindActivityClicks();

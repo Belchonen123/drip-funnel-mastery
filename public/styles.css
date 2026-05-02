@@ -816,3 +816,21 @@ button:active {
     right: 16px;
   }
 }
+
+.badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border: 1px solid currentColor;
+  margin-right: 4px;
+}
+.badge-optout { color: #b00020; background: #fde7ea; }
+.badge-hot    { color: #b8531c; background: #ffe8cf; }
+.badge-cold   { color: #4a5158; background: #e9eef2; }
+.badge-reply  { color: #235c4a; background: #d8efe1; text-transform: none; }
+.crm-card.is-optedout { opacity: 0.7; border-left: 3px solid #b00020; }
+
