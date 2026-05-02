@@ -223,6 +223,26 @@ async function startAiCall(context, selectedAgentId) {
     return blocked("AI call", "retell", status.calls.missing);
   }
   const agentId = selectedAgentId || process.env.RETELL_AGENT_ID || undefined;
+
+  // Optional: push the campaign's call script into the Retell LLM as the
+  // agent's general_prompt, so the AI actually says what's in the touch map
+  // instead of running off whatever generic prompt the agent was created
+  // with. Single-tenant safe; for multi-tenant, give each tenant its own
+  // agent so concurrent updates don't clobber each other.
+  let promptUpdate = null;
+  if (agentId && process.env.RETELL_AUTO_PROMPT_UPDATE === "1") {
+    const composed = [
+      `You are calling ${context.lead.name || "the lead"}${context.lead.company ? ` from ${context.lead.company}` : ""} on behalf of ${context.campaign.name || "this campaign"}.`,
+      context.campaign.goal ? `Goal: ${context.campaign.goal}.` : "",
+      context.campaign.tone ? `Tone: ${context.campaign.tone}.` : "",
+      "",
+      "Follow this script naturally. Adapt to objections but keep the script's intent intact:",
+      script
+    ].filter(Boolean).join("\n");
+    try { promptUpdate = await updateRetellAgentPrompt(agentId, composed); }
+    catch (error) { promptUpdate = { ok: false, detail: `prompt update threw: ${error.message}` }; }
+  }
+
   const payload = {
     from_number: process.env.RETELL_FROM_NUMBER,
     to_number: context.lead.phone,
@@ -240,12 +260,53 @@ async function startAiCall(context, selectedAgentId) {
     headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` },
     body: payload
   });
+  const promptNote = promptUpdate
+    ? (promptUpdate.ok ? " Prompt synced." : ` Prompt sync skipped: ${promptUpdate.detail}.`)
+    : "";
   return {
     status: result.ok ? "started" : "failed",
     provider: "retell",
     id: result.json.call_id || result.json.callId,
-    detail: result.ok ? "Retell AI phone call started." : failureDetail(result.json)
+    detail: result.ok ? `Retell AI phone call started.${promptNote}` : failureDetail(result.json)
   };
+}
+
+/**
+ * Push a fresh general_prompt to the Retell LLM that powers a given agent,
+ * so the next call this agent kicks off uses the campaign's script as its
+ * actual system prompt (not just a {{call_script}} dynamic variable).
+ *
+ * Flow: GET /get-agent/:agentId -> response_engine.llm_id ->
+ *       PATCH /update-retell-llm/:llmId { general_prompt }
+ *
+ * Returns { ok, llmId?, detail }.
+ *
+ * @param {string} agentId
+ * @param {string} prompt
+ */
+async function updateRetellAgentPrompt(agentId, prompt) {
+  if (!has(process.env.RETELL_API_KEY)) return { ok: false, detail: "Missing RETELL_API_KEY." };
+  if (!agentId || !prompt) return { ok: false, detail: "agentId and prompt are required." };
+
+  const agentResp = await httpJson(`https://api.retellai.com/get-agent/${encodeURIComponent(agentId)}`, {
+    method: "GET",
+    headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` },
+    timeoutMs: 8000
+  });
+  if (!agentResp.ok) return { ok: false, detail: `get-agent failed: ${failureDetail(agentResp.json)}` };
+
+  const engine = (agentResp.json && agentResp.json.response_engine) || {};
+  const llmId = engine.llm_id || engine.llmId;
+  if (!llmId) return { ok: false, detail: "Agent is not backed by a Retell LLM (no llm_id). Cannot patch prompt." };
+
+  const patchResp = await httpJson(`https://api.retellai.com/update-retell-llm/${encodeURIComponent(llmId)}`, {
+    method: "PATCH",
+    headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` },
+    body: { general_prompt: String(prompt).slice(0, 50_000) },
+    timeoutMs: 10000
+  });
+  if (!patchResp.ok) return { ok: false, llmId, detail: `update-retell-llm failed: ${failureDetail(patchResp.json)}` };
+  return { ok: true, llmId, detail: "Retell LLM prompt updated." };
 }
 
 async function getAiCall(callId) {
@@ -315,4 +376,4 @@ async function listRetellAgents() {
   };
 }
 
-module.exports = { ENV_KEYS, sendEmail, sendSms, startAiCall, getAiCall, listRetellAgents, listRetellPhoneNumbers, providerStatus, httpJson };
+module.exports = { ENV_KEYS, sendEmail, sendSms, startAiCall, getAiCall, listRetellAgents, listRetellPhoneNumbers, providerStatus, httpJson, updateRetellAgentPrompt };
