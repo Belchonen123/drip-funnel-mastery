@@ -375,6 +375,20 @@ function blockSuppressedLaunch(leads) {
   return true;
 }
 
+function selectedRetellAgentId() {
+  return String($("#retellAgent")?.value || "").trim();
+}
+
+function requireRetellAgentForLiveCalls() {
+  const agentId = selectedRetellAgentId();
+  if (agentId) return agentId;
+  notify("Choose a specific Retell agent before launching. If this is left on phone-number default, Retell will use the default outbound agent configured in the Retell dashboard instead of the AI call agent for this prompt.", {
+    title: "Choose a Retell agent",
+    type: "error"
+  });
+  return "";
+}
+
 function parseCsv(text) {
   const rows = [];
   let row = [];
@@ -2801,13 +2815,6 @@ function chooseRetellAgent(agents = [], current = "") {
         <h3 id="agent-picker-title" class="dlg-title">Change Retell agent</h3>
         <p class="dlg-message">Choose which Retell agent this campaign should use.</p>
         <div class="agent-choice-list">
-          <button class="agent-choice ${selected ? "" : "is-selected"}" type="button" data-agent-id="" aria-pressed="${selected ? "false" : "true"}">
-            <span>
-              <strong>Use phone-number default</strong>
-              <small>Let Retell route by the configured from-number.</small>
-            </span>
-            <em>${selected ? "Choose" : "Selected"}</em>
-          </button>
           ${agentRows || `<div class="empty-state compact-empty"><span>No Retell agents loaded. Paste an agent ID below.</span></div>`}
         </div>
         <details class="manual-agent-entry">
@@ -2958,13 +2965,15 @@ async function loadAgents(options = {}) {
   const result = await api("/api/retell-agents", { skipAuthPrompt: Boolean(options.skipAuthPrompt) });
   const select = $("#retellAgent");
   if (!result.agents || !result.agents.length) {
-    select.innerHTML = `<option value="">No published Retell agents found</option>`;
+    select.innerHTML = `<option value="">No published Retell agents found - calls are blocked until one is added</option>`;
     $("#agentWrap").classList.remove("hidden");
     return;
   }
-  select.innerHTML = `<option value="">Use Retell phone-number default (recommended)</option>` + result.agents.map((agent) => (
+  select.innerHTML = `<option value="">Choose a Retell agent for these AI calls</option>` + result.agents.map((agent) => (
     `<option value="${escapeHtml(agent.id)}">${escapeHtml(agent.name)} (${escapeHtml(agent.status)})</option>`
   )).join("");
+  const recommended = result.agents.find((agent) => !agent.isOutboundDefault) || result.agents[0];
+  if (recommended?.id) select.value = recommended.id;
   $("#agentWrap").classList.remove("hidden");
 }
 
@@ -3284,6 +3293,8 @@ async function handleCallLeadNow(button) {
     notify("This lead needs a phone number before starting an AI call.", { type: "error" });
     return;
   }
+  const retellAgentId = requireRetellAgentForLiveCalls();
+  if (!retellAgentId) return;
   const confirmed = await confirmAction(`Start a live AI call to ${lead.name || lead.phone} now?`, { title: "Call lead now?", confirmLabel: "Start call", danger: true });
   if (!confirmed) return;
   const original = button.textContent;
@@ -3301,7 +3312,7 @@ async function handleCallLeadNow(button) {
         email: lead.email,
         goal: lead.nextAction || "Start a helpful outbound AI discovery call.",
         script: lead.notes || "",
-        retellAgentId: $("#retellAgent")?.value || ""
+        retellAgentId
       })
     });
     if (result.activity && result.activity.status !== "started") {
@@ -3372,6 +3383,8 @@ $("#testSingle").addEventListener("click", async () => {
     return;
   }
   if (blockSuppressedLaunch([lead])) return;
+  const retellAgentId = requireRetellAgentForLiveCalls();
+  if (!retellAgentId) return;
   const confirmed = await confirmAction("Run the immediate call + SMS + email wave for this one lead now? (This is a live send.)", { title: "Send live test wave?", confirmLabel: "Send now", danger: true });
   if (!confirmed) return;
   const brief = currentBrief();
@@ -3402,7 +3415,7 @@ $("#testSingle").addEventListener("click", async () => {
         description: brief.description,
         audience: brief.audience,
         offer: brief.offer,
-        retellAgentId: $("#retellAgent").value,
+        retellAgentId,
         campaign: state.lastCampaign ? { ...state.lastCampaign, steps: [call, sms, email].filter(Boolean) } : undefined,
         leads: [lead]
       })
@@ -3510,6 +3523,8 @@ async function launchLiveDrip(submitter) {
     return;
   }
   if (blockSuppressedLaunch(leads)) return;
+  const retellAgentId = requireRetellAgentForLiveCalls();
+  if (!retellAgentId) return;
   if (state.lastPlanSignature !== briefSignature()) {
     const generated = await generatePromptPlan($("#previewCampaign"));
     if (!generated) return;
@@ -3530,7 +3545,7 @@ async function launchLiveDrip(submitter) {
         description: $("#description").value,
         audience: $("#audience").value,
         offer: $("#offer").value,
-        retellAgentId: $("#retellAgent").value,
+        retellAgentId,
         campaign: state.lastCampaign ? { ...state.lastCampaign, bookingUrl: $("#bookingUrl").value, steps: state.planSteps, branches: {
           interested: state.branches.interested.filter((step) => String(step.body || "").trim()),
           declined: state.branches.declined.filter((step) => String(step.body || "").trim())

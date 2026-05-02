@@ -228,14 +228,25 @@ async function startAiCall(context, selectedAgentId) {
   if (!status.calls.ready) {
     return blocked("AI call", "retell", status.calls.missing);
   }
-  // Agent resolution: explicit per-launch > env default > nothing (Retell
-  // falls back to the phone number's default outbound agent in the dashboard).
-  // Track the source so the activity detail can show which path won.
+  // Agent resolution: explicit per-launch > env default. If neither exists,
+  // block the call so Retell cannot silently use the phone number's default
+  // outbound agent in the dashboard.
   let agentId;
   let agentSource;
   if (has(selectedAgentId)) { agentId = String(selectedAgentId).trim(); agentSource = "campaign"; }
   else if (has(process.env.RETELL_AGENT_ID)) { agentId = String(process.env.RETELL_AGENT_ID).trim(); agentSource = "env"; }
   else { agentId = undefined; agentSource = "phone-number-default"; }
+  if (!agentId) {
+    return {
+      status: "blocked",
+      provider: "retell",
+      id: null,
+      agentId: null,
+      requestedAgentId: null,
+      agentSource,
+      detail: "Retell call blocked: no campaign or env Retell agent selected. Choose a Retell agent so the call does not fall back to the phone number's dashboard default."
+    };
+  }
 
   // Optional: push the campaign's call script into the Retell LLM as the
   // agent's general_prompt, so the AI actually says what's in the touch map
@@ -243,7 +254,7 @@ async function startAiCall(context, selectedAgentId) {
   // with. Single-tenant safe; for multi-tenant, give each tenant its own
   // agent so concurrent updates don't clobber each other.
   let promptUpdate = null;
-  if (agentId && process.env.RETELL_AUTO_PROMPT_UPDATE === "1") {
+  if (agentId && process.env.RETELL_AUTO_PROMPT_UPDATE !== "0") {
     const composed = [
       `You are calling ${context.lead.name || "the lead"}${context.lead.company ? ` from ${context.lead.company}` : ""} on behalf of ${context.campaign.name || "this campaign"}.`,
       context.campaign.goal ? `Goal: ${context.campaign.goal}.` : "",
@@ -287,17 +298,19 @@ async function startAiCall(context, selectedAgentId) {
     headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` },
     body: payload
   });
+  const actualAgentId = result.json.agent_id || result.json.agentId || agentId || null;
   const promptNote = promptUpdate
     ? (promptUpdate.ok ? " Prompt synced." : ` Prompt sync skipped: ${promptUpdate.detail}.`)
     : "";
   const agentNote = agentId
-    ? ` Agent: ${agentId} (source: ${agentSource}).`
+    ? ` Agent requested: ${agentId} (source: ${agentSource}).${actualAgentId && actualAgentId !== agentId ? ` Retell returned agent: ${actualAgentId}.` : ""}`
     : ` Agent: phone-number default (no override sent).`;
   return {
     status: result.ok ? "started" : "failed",
     provider: "retell",
     id: result.json.call_id || result.json.callId,
-    agentId: agentId || null,
+    agentId: actualAgentId,
+    requestedAgentId: agentId || null,
     agentSource,
     detail: result.ok ? `Retell AI phone call started.${agentNote}${promptNote}` : failureDetail(result.json)
   };

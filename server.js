@@ -409,6 +409,7 @@ function convexActivity(activity) {
     variantIndex: cleanOptionalNumber(activity.variantIndex),
     agentUsed: cleanOptional(activity.agentUsed),
     agentSource: cleanOptional(activity.agentSource),
+    requestedAgentId: cleanOptional(activity.requestedAgentId),
     recordingUrl: cleanOptional(activity.recordingUrl),
     callLogUrl: cleanOptional(activity.callLogUrl),
     transcript: cleanOptional(activity.transcript),
@@ -1242,6 +1243,7 @@ async function processQueuedActivities(db = null) {
     }
     if (result.agentId !== undefined) activity.agentUsed = result.agentId;
     if (result.agentSource !== undefined) activity.agentSource = result.agentSource;
+    if (result.requestedAgentId !== undefined) activity.requestedAgentId = result.requestedAgentId;
     lead.lastTouch = activity.lastAttemptAt;
     lead.stage = result.status === "started" || result.status === "sent" ? "In sequence" : lead.stage;
     processed += 1;
@@ -1409,6 +1411,11 @@ async function orchestrateCampaign(payload) {
     bookingUrl: campaign.bookingUrl || "",
     retellAgentId: payload.retellAgentId || ""
   };
+  if ((campaignRecord.steps || []).some((step) => step.channel === "call") && !campaignRecord.retellAgentId && !process.env.RETELL_AGENT_ID) {
+    const err = new Error("Choose a Retell agent before launching calls. Without an agent override, Retell will use the phone number dashboard default.");
+    err.statusCode = 400;
+    throw err;
+  }
 
   const incomingLeads = Array.isArray(payload.leads) ? payload.leads : [];
   if (!incomingLeads.length) {
@@ -1460,6 +1467,7 @@ async function orchestrateCampaign(payload) {
         activity.lastAttemptAt = new Date().toISOString();
         if (result.agentId !== undefined) activity.agentUsed = result.agentId;
         if (result.agentSource !== undefined) activity.agentSource = result.agentSource;
+        if (result.requestedAgentId !== undefined) activity.requestedAgentId = result.requestedAgentId;
         if (result.status === "started" || result.status === "sent") mergedLead.stage = "In sequence";
       }
       activities.push(activity);
@@ -1543,6 +1551,9 @@ async function startSingleCall(payload) {
     status: result.status,
     provider: result.provider,
     providerId: result.id || null,
+    agentUsed: result.agentId || null,
+    requestedAgentId: result.requestedAgentId || null,
+    agentSource: result.agentSource || "",
     detail: result.detail,
     createdAt: new Date().toISOString()
   };
@@ -1977,7 +1988,7 @@ async function handleApi(req, res, url) {
       wouldUse,
       source,
       note: source === "phone-number-default"
-        ? "No campaign-level agent set AND no RETELL_AGENT_ID env. Retell will use whichever agent is configured as the FROM number's outbound default in the dashboard."
+        ? "No campaign-level agent set AND no RETELL_AGENT_ID env. Calls are blocked until an agent is selected, so Retell cannot silently use the phone number's dashboard default."
         : source === "env"
         ? "Will use the env-default agent. To use a per-campaign agent, set campaign.retellAgentId at launch (or PATCH /api/campaigns/:id/agent)."
         : "Will use the campaign's per-launch agent override."
