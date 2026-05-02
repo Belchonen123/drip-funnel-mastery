@@ -1072,11 +1072,29 @@ button:active {
   gap: 10px;
 }
 
+.integration-card {
+  background: #fff;
+}
+
+.integration-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  align-items: center;
+}
+
 .campaign-control-card p,
 .integration-card p,
 .integration-card small {
   margin: 0;
   color: var(--muted);
+}
+
+.integration-card small {
+  display: block;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
 }
 
 .success-soft {

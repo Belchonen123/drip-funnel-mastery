@@ -21,7 +21,8 @@ const state = {
   lastAutoFillUsedFallback: false,
   branches: { interested: [], declined: [] },
   currentActivityVariants: [],
-  currentLeadDetail: null
+  currentLeadDetail: null,
+  latestSettings: null
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -345,26 +346,75 @@ function renderStatus(status) {
   )).join("");
 }
 
-function renderIntegrationStatus(configured = {}) {
+const INTEGRATIONS = [
+  {
+    label: "Slack",
+    key: "SLACK_WEBHOOK_URL",
+    inputLabel: "Slack webhook URL",
+    placeholder: "https://hooks.slack.com/services/...",
+    help: "Send campaign and reply events into a Slack channel."
+  },
+  {
+    label: "Calendar",
+    key: "CALENDAR_BOOKING_URL",
+    inputLabel: "Booking link",
+    placeholder: "https://cal.com/team/intro",
+    publicValue: true,
+    help: "Used when a step includes {{booking.url}}."
+  },
+  {
+    label: "HubSpot",
+    key: "HUBSPOT_PRIVATE_APP_TOKEN",
+    inputLabel: "HubSpot private app token",
+    placeholder: "pat-...",
+    help: "Sync leads and activity into HubSpot."
+  },
+  {
+    label: "SendGrid Inbound",
+    key: "SENDGRID_INBOUND_SECRET",
+    inputLabel: "SendGrid inbound webhook secret",
+    placeholder: "shared secret",
+    help: "Verify inbound email reply webhooks."
+  },
+  {
+    label: "Telnyx Inbound",
+    key: "TELNYX_INBOUND_SECRET",
+    inputLabel: "Telnyx inbound webhook secret",
+    placeholder: "shared secret",
+    help: "Verify inbound SMS reply webhooks."
+  },
+  {
+    label: "Retell Webhook",
+    key: "RETELL_WEBHOOK_SECRET",
+    inputLabel: "Retell webhook secret",
+    placeholder: "shared secret",
+    help: "Verify call result webhooks from Retell."
+  }
+];
+
+function renderIntegrationStatus(configured = {}, publicValues = {}) {
   const root = $("#integrationStatusPanel");
   if (!root) return;
-  const items = [
-    ["Slack", "SLACK_WEBHOOK_URL"],
-    ["Calendar", "CALENDAR_BOOKING_URL"],
-    ["HubSpot", "HUBSPOT_PRIVATE_APP_TOKEN"],
-    ["SendGrid Inbound", "SENDGRID_INBOUND_SECRET"],
-    ["Telnyx Inbound", "TELNYX_INBOUND_SECRET"],
-    ["Retell Webhook", "RETELL_WEBHOOK_SECRET"]
-  ];
-  root.innerHTML = items.map(([label, key]) => `
-    <article class="integration-card">
-      <strong>${escapeHtml(label)}</strong>
-      <span class="chip ${configured[key] ? "chip-green" : ""}">${configured[key] ? "Connected" : "Not configured"}</span>
+  root.innerHTML = INTEGRATIONS.map((item) => `
+    <article class="integration-card" data-integration-key="${escapeHtml(item.key)}">
+      <div>
+        <strong>${escapeHtml(item.label)}</strong>
+        <p>${escapeHtml(item.help)}</p>
+        ${item.publicValue && publicValues[item.key] ? `<small>${escapeHtml(publicValues[item.key])}</small>` : ""}
+      </div>
+      <div class="integration-actions">
+        <span class="chip ${configured[item.key] ? "chip-green" : ""}">${configured[item.key] ? "Connected" : "Not configured"}</span>
+        <button class="secondary mini" type="button" data-configure-integration="${escapeHtml(item.key)}">${configured[item.key] ? "Update" : "Configure"}</button>
+      </div>
     </article>
   `).join("");
+  root.querySelectorAll("[data-configure-integration]").forEach((button) => {
+    button.addEventListener("click", () => configureIntegration(button.dataset.configureIntegration));
+  });
 }
 
 function applySettings(settings) {
+  state.latestSettings = settings;
   renderStatus(settings.status);
   const ready = Object.entries(settings.status || {})
     .map(([key, value]) => `${key}: ${value.ready ? "live" : "needs setup"}`)
@@ -380,7 +430,7 @@ function applySettings(settings) {
     const input = document.getElementById(key) || (key === "CALENDAR_BOOKING_URL" ? document.getElementById("bookingUrl") : null);
     if (input && configured[key]) input.placeholder = "Configured - leave blank to keep";
   }
-  renderIntegrationStatus(configured);
+  renderIntegrationStatus(configured, values);
   const missing = Object.entries(settings.status)
     .filter(([, value]) => !value.ready)
     .map(([key, value]) => `${key}: ${value.missing.join(", ")}`);
@@ -1868,6 +1918,42 @@ function confirmAction(message, { title = "Confirm", confirmLabel = "Confirm", d
 
 function promptInput(message, { title = "Input needed", defaultValue = "", placeholder = "" } = {}) {
   return dialog({ title, message, input: { defaultValue, placeholder, label: message }, confirmLabel: "Save" });
+}
+
+async function configureIntegration(key) {
+  const item = INTEGRATIONS.find((entry) => entry.key === key);
+  if (!item) return;
+  const settings = state.latestSettings || {};
+  const configured = Boolean(settings.configured && settings.configured[key]);
+  const currentValue = item.publicValue && settings.publicValues ? settings.publicValues[key] || "" : "";
+  const value = await dialog({
+    title: `Configure ${item.label}`,
+    message: `${item.help}\n\n${configured && !item.publicValue ? "This is already configured. Enter a new value only if you want to replace it." : "Paste the value below and save."}`,
+    input: {
+      label: item.inputLabel,
+      type: item.publicValue ? "text" : "password",
+      defaultValue: currentValue,
+      placeholder: configured && !item.publicValue ? "Configured - enter new value to replace" : item.placeholder
+    },
+    confirmLabel: configured ? "Update" : "Save"
+  });
+  if (value === false) return;
+  const trimmed = String(value || "").trim();
+  if (!trimmed) {
+    notify(`${item.label} was not changed. Paste a value to configure it.`, { type: "error" });
+    return;
+  }
+  try {
+    const next = await api("/api/settings", {
+      method: "POST",
+      body: JSON.stringify({ [key]: trimmed })
+    });
+    applySettings(next);
+    if (key.startsWith("RETELL_")) await loadAgents({ skipAuthPrompt: true });
+    notify(`${item.label} configured.`, { type: "success" });
+  } catch (error) {
+    notify(error.message, { type: "error" });
+  }
 }
 
 function chooseRetellAgent(agents = [], current = "") {
