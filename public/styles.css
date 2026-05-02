@@ -1064,6 +1064,12 @@ button:active {
   gap: 10px;
 }
 
+.branch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .campaign-control-card,
 .integration-card {
   display: grid;

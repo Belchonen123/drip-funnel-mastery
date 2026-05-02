@@ -835,6 +835,154 @@ function addBranchStep(branchName) {
   renderBranchEditors();
 }
 
+function defaultBranchPath(branchName) {
+  if (branchName === "interested") {
+    return [
+      {
+        channel: "email",
+        title: "Send booking link",
+        when: "Interested reply +15m",
+        delayMinutes: 15,
+        subject: "Best next step",
+        body: "Thanks {{lead.name}} - glad this is interesting. Grab a time here and I will make sure the next step is useful: {{booking.url}}",
+        html: ""
+      },
+      {
+        channel: "sms",
+        title: "Booking nudge",
+        when: "Interested reply +2h",
+        delayMinutes: 120,
+        body: "Hi {{lead.name}}, sending this again so it is easy: {{booking.url}}. Happy to help if you want the short version first. Reply STOP to opt out."
+      },
+      {
+        channel: "call",
+        title: "Hot lead follow-up call",
+        when: "Interested reply +1 business day",
+        delayMinutes: 1440,
+        body: "Call {{lead.name}} from {{lead.company}}. Thank them for the interest, reference {{booking.url}}, answer one question, and book the next step."
+      }
+    ];
+  }
+  return [
+    {
+      channel: "sms",
+      title: "Respectful close-out",
+      when: "Declined reply +15m",
+      delayMinutes: 15,
+      body: "Thanks for letting me know, {{lead.name}}. I will close the loop for now. Reply anytime if the timing changes. Reply STOP to opt out."
+    },
+    {
+      channel: "email",
+      title: "Close the loop",
+      when: "Declined reply +1 day",
+      delayMinutes: 1440,
+      subject: "Closing the loop",
+      body: "Hi {{lead.name}},\n\nThanks for the quick reply. I will close the loop for now so we are not adding noise to your inbox.\n\nIf this becomes relevant later for {{lead.company}}, reply here and I will pick it back up.\n\nUnsubscribe: reply STOP and I will close the loop.",
+      html: ""
+    }
+  ].map((step) => step.channel === "email" ? { ...step, html: channelHtml("email", step.body) } : step);
+}
+
+function branchIntentInstruction(branchName, step, index, custom = "") {
+  const direction = branchName === "interested"
+    ? "The lead replied positively or asked for more. Create a further automation path that moves them toward a booked conversation without sounding pushy."
+    : "The lead declined or showed low intent. Create a respectful close-out/recycle path that preserves trust and leaves the door open.";
+  const customLine = custom ? `Operator direction: ${custom}` : "";
+  return [
+    direction,
+    customLine,
+    `Branch: ${branchName}. Touch ${index + 1}: ${step.title}. Timing: ${step.when}.`,
+    "Use {{lead.name}}, {{lead.company}}, and {{booking.url}} when useful.",
+    "Keep it specific to the campaign direction, audience, and offer. Include a clear CTA. SMS must include Reply STOP to opt out. Email must include subject, body, and html."
+  ].filter(Boolean).join("\n");
+}
+
+async function aiFillBranchStep(branchName, index, custom = "") {
+  const step = state.branches[branchName][index];
+  if (!step) return false;
+  const brief = currentBrief();
+  const result = await api("/api/campaigns/step-generate", {
+    method: "POST",
+    body: JSON.stringify({
+      channel: step.channel,
+      instruction: branchIntentInstruction(branchName, step, index, custom),
+      description: brief.description,
+      audience: brief.audience,
+      offer: brief.offer
+    })
+  });
+  step.title = result.step.title || step.title;
+  step.body = result.step.body || step.body;
+  if (step.channel === "email") {
+    const cleanEmail = splitEmailSubject(step.body, result.step.subject || step.subject);
+    step.subject = cleanEmail.subject || result.step.subject || step.subject;
+    step.body = cleanEmail.body || step.body;
+    step.html = result.step.html || step.html || channelHtml("email", step.body);
+  }
+  return Boolean(String(step.body || "").trim());
+}
+
+async function generateBranchPath(branchName, button = null, { prompt = true } = {}) {
+  const custom = prompt
+    ? await promptInput(`Describe what the ${branchName} reply path should do.`, {
+      title: `Generate ${branchName} path`,
+      defaultValue: branchName === "interested"
+        ? "Book the qualified lead quickly, send the booking link, then follow up by SMS/call if they do not book."
+        : "Acknowledge the decline, stop pressure, and create one light future-friendly follow-up.",
+      placeholder: "Example: book the meeting, send proof, then call tomorrow"
+    })
+    : "";
+  if (custom === false) return false;
+  const original = button ? button.textContent : "";
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Generating";
+  }
+  try {
+    state.branches[branchName] = defaultBranchPath(branchName).map(normalizeUiStep);
+    const aiReady = state.latestSettings && state.latestSettings.status && state.latestSettings.status.ai && state.latestSettings.status.ai.ready;
+    if (aiReady) {
+      for (let i = 0; i < state.branches[branchName].length; i += 1) {
+        if (button) button.textContent = `Writing ${i + 1}/${state.branches[branchName].length}`;
+        try {
+          await aiFillBranchStep(branchName, i, custom || "");
+        } catch (error) {
+          state.lastAutoFillUsedFallback = true;
+          console.error(`Branch AI fill failed for ${branchName} ${i + 1}`, error);
+        }
+      }
+    } else {
+      state.lastAutoFillUsedFallback = true;
+    }
+    renderBranchEditors();
+    toast(`${titleCase(branchName)} branch path generated.`, "success");
+    return true;
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  }
+}
+
+async function generateAllBranchPaths(button = null, options = {}) {
+  const original = button ? button.textContent : "";
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Generating paths";
+  }
+  try {
+    await generateBranchPath("interested", null, { prompt: false, ...options });
+    await generateBranchPath("declined", null, { prompt: false, ...options });
+    return true;
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  }
+}
+
 async function aiGenerateStep(index, button, instructionOverride = "") {
   const step = state.planSteps[index];
   const instruction = instructionOverride
@@ -2143,6 +2291,7 @@ async function generatePromptPlan(button) {
       renderStatus(result.status);
       renderCampaign(result.campaign);
       const filled = await autoFillTouchMapFromPlan(result.status, button);
+      await generateAllBranchPaths(null, { prompt: false });
       if (!filled) {
         toast("Plan generated, but auto-fill failed. Use AI fill or per-node generation.", "error");
       } else if (state.lastAutoFillUsedFallback) {
@@ -2295,6 +2444,9 @@ async function boot() {
 $("#addLead").addEventListener("click", () => addLead());
 $("#addInterestedStep").addEventListener("click", () => addBranchStep("interested"));
 $("#addDeclinedStep").addEventListener("click", () => addBranchStep("declined"));
+$("#generateBranchesAi").addEventListener("click", (event) => generateAllBranchPaths(event.currentTarget, { prompt: false }));
+$("#generateInterestedBranchAi").addEventListener("click", (event) => generateBranchPath("interested", event.currentTarget));
+$("#generateDeclinedBranchAi").addEventListener("click", (event) => generateBranchPath("declined", event.currentTarget));
 $("#leadModeBulk").addEventListener("click", () => setLeadMode("bulk"));
 $("#leadModeSingle").addEventListener("click", () => setLeadMode("single"));
 $("#refreshCrm").addEventListener("click", refreshCrm);

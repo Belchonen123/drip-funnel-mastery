@@ -270,16 +270,23 @@
                 <p class="eyebrow">Conditional branches</p>
                 <h2>Reply paths</h2>
               </div>
+              <button class="secondary mini" type="button" id="generateBranchesAi">Generate paths with AI</button>
             </div>
             <details open>
               <summary>If interested - run these touches</summary>
               <div id="branchInterested" class="branch-editor"></div>
-              <button class="secondary mini" type="button" id="addInterestedStep">Add interested touch</button>
+              <div class="branch-actions">
+                <button class="secondary mini" type="button" id="addInterestedStep">Add interested touch</button>
+                <button class="secondary mini" type="button" id="generateInterestedBranchAi">AI generate interested path</button>
+              </div>
             </details>
             <details>
               <summary>If declined - run these touches</summary>
               <div id="branchDeclined" class="branch-editor"></div>
-              <button class="secondary mini" type="button" id="addDeclinedStep">Add declined touch</button>
+              <div class="branch-actions">
+                <button class="secondary mini" type="button" id="addDeclinedStep">Add declined touch</button>
+                <button class="secondary mini" type="button" id="generateDeclinedBranchAi">AI generate declined path</button>
+              </div>
             </details>
           </div>
         </section>
