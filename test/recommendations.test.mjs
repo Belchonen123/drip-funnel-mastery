@@ -20,6 +20,8 @@ function makeDb() {
       { campaignId: "c1", leadId: "l1", channel: "sms",  scheduledFor: "Now", status: "sent" },
       { campaignId: "c1", leadId: "l2", channel: "sms",  scheduledFor: "Now", status: "sent" },
       { campaignId: "c1", leadId: "l3", channel: "email",scheduledFor: "Now", status: "sent" },
+      { campaignId: "c1", leadId: "l2", channel: "email",scheduledFor: "Now", status: "failed" },
+      { campaignId: "c1", leadId: "l3", channel: "email",scheduledFor: "Later", status: "queued" },
       { campaignId: "c1", leadId: "l1", channel: "sms",  status: "received" }
     ]
   };
@@ -29,6 +31,8 @@ describe("statsForCampaign", () => {
   it("rolls up delivered/replied/optedOut/totalLeads", () => {
     const s = statsForCampaign(makeDb(), "c1");
     expect(s.delivered).toBe(4);
+    expect(s.failed).toBe(1);
+    expect(s.queued).toBe(1);
     expect(s.replied).toBe(1);
     expect(s.optedOut).toBe(1);
     expect(s.totalLeads).toBe(3);
@@ -91,9 +95,10 @@ describe("recommend - integration", () => {
   it("returns shape without aiAdvice when key is unset", async () => {
     const r = await recommend(makeDb(), "c1");
     expect(r.campaignId).toBe("c1");
-    expect(r.summary).toMatch(/sent.*replies.*opt-outs/);
+    expect(r.summary).toMatch(/delivered.*failed\/paused.*queued.*replies.*opt-outs/);
     expect(Array.isArray(r.touches)).toBe(true);
     expect(r.touches).toHaveLength(3);
+    expect(r.touches[2].failed).toBe(1);
     expect(r.aiAdvice).toBeNull();
   });
 

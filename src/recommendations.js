@@ -9,9 +9,9 @@
 // Output shape:
 //   {
 //     summary: string,                       // one-liner overview
-//     stats: { delivered, replied, optedOut, replyRate, optOutRate },
+//     stats: { delivered, failed, queued, replied, optedOut, replyRate, optOutRate },
 //     touches: [
-//       { stepIndex, channel, sent, replied, replyRate, severity, message }
+//       { stepIndex, channel, sent, delivered, failed, queued, replied, replyRate, severity, message }
 //     ],
 //     warnings: [{ severity, message }],
 //     aiAdvice: string | null
@@ -39,12 +39,14 @@ function statsForCampaign(db, campaignId) {
   if (!campaign) return null;
   const acts = (db.activities || []).filter((a) => a.campaignId === campaignId);
   const delivered = ["sent", "started", "ended", "registered"].reduce((s, k) => s + bucket(acts, k), 0);
+  const failed = ["failed", "blocked", "paused_call_not_connected"].reduce((s, k) => s + bucket(acts, k), 0);
+  const queued = bucket(acts, "queued");
   const replied = bucket(acts, "received");
   const optedOut = (db.leads || []).filter((l) => l.optedOut && acts.some((a) => a.leadId === l.id)).length;
   const totalLeads = new Set(acts.map((a) => a.leadId).filter(Boolean)).size;
   const replyRate = delivered ? replied / delivered : 0;
   const optOutRate = totalLeads ? optedOut / totalLeads : 0;
-  return { campaign, acts, delivered, replied, optedOut, totalLeads, replyRate, optOutRate };
+  return { campaign, acts, delivered, failed, queued, replied, optedOut, totalLeads, replyRate, optOutRate };
 }
 
 function perTouchStats({ campaign, acts }) {
@@ -68,19 +70,32 @@ function perTouchStats({ campaign, acts }) {
     if (idx !== undefined) repliedByStep[idx] += 1;
   }
   return steps.map((step, i) => {
-    const sent = acts.filter((a) =>
+    const delivered = acts.filter((a) =>
       a.channel === step.channel &&
       ["sent", "started", "ended", "registered"].includes(a.status) &&
       String(a.scheduledFor || "") === String(step.when || "")
     ).length;
     const replied = repliedByStep[i] || 0;
+    const failed = acts.filter((a) =>
+      a.channel === step.channel &&
+      ["failed", "blocked", "paused_call_not_connected"].includes(a.status) &&
+      String(a.scheduledFor || "") === String(step.when || "")
+    ).length;
+    const queued = acts.filter((a) =>
+      a.channel === step.channel &&
+      a.status === "queued" &&
+      String(a.scheduledFor || "") === String(step.when || "")
+    ).length;
     return {
       stepIndex: i,
       channel: step.channel,
       title: step.title || `${step.channel} touch`,
-      sent,
+      sent: delivered,
+      delivered,
+      failed,
+      queued,
       replied,
-      conversionRate: sent ? replied / sent : 0
+      conversionRate: delivered ? replied / delivered : 0
     };
   });
 }
@@ -93,6 +108,9 @@ function deriveWarnings(stats) {
   }
   if (stats.delivered === 0) {
     warnings.push({ severity: "warn", message: "Nothing has been delivered yet — provider issue or all leads paused." });
+  }
+  if (stats.failed > stats.delivered && stats.failed >= 3) {
+    warnings.push({ severity: "warn", message: `${stats.failed} touches failed or paused. Check provider setup and delivery errors before judging campaign performance.` });
   }
   if (stats.optOutRate >= RATES.alarmOptOutRate) {
     warnings.push({ severity: "alarm", message: `Opt-out rate is ${Math.round(stats.optOutRate * 100)}% (target <2%). Tone or frequency may be off — review the first-wave SMS.` });
@@ -114,14 +132,16 @@ async function aiNarrative({ campaign, stats, touches, warnings }) {
     "You are a B2B campaign analyst. Read these stats and return ONE short paragraph (3 sentences max)",
     "of prioritised, actionable advice. No preamble, no bullet points, no markdown.",
     "Be specific about which touch or channel to change.",
+    "Use the word delivered for successful provider sends/calls; do not say a touch executed across all leads unless delivered count is at least the lead count.",
+    "If failed or queued counts are high, prioritize provider/delivery setup before copy optimization.",
     "",
     `Campaign: ${campaign.name || ""} (goal: ${campaign.goal || ""})`,
     `Audience: ${campaign.audience || ""} | Offer: ${campaign.offer || ""}`,
     "",
-    `Stats: ${stats.delivered} delivered, ${stats.replied} replies (${Math.round(stats.replyRate * 100)}%), ${stats.optedOut} opt-outs (${Math.round(stats.optOutRate * 100)}%) across ${stats.totalLeads} leads.`,
+    `Stats: ${stats.delivered} delivered, ${stats.failed} failed/paused, ${stats.queued} queued, ${stats.replied} replies (${Math.round(stats.replyRate * 100)}%), ${stats.optedOut} opt-outs (${Math.round(stats.optOutRate * 100)}%) across ${stats.totalLeads} leads.`,
     "",
     "Touches:",
-    touches.map((t) => `  #${t.stepIndex + 1} ${t.channel} "${t.title}" — sent ${t.sent}`).join("\n"),
+    touches.map((t) => `  #${t.stepIndex + 1} ${t.channel} "${t.title}" - delivered ${t.delivered}, failed/paused ${t.failed}, queued ${t.queued}`).join("\n"),
     "",
     "Existing warnings:",
     warnings.map((w) => `  [${w.severity}] ${w.message}`).join("\n") || "  (none)"
@@ -154,9 +174,11 @@ async function recommend(db, campaignId) {
   return {
     campaignId,
     campaignName: stats.campaign.name,
-    summary: `${stats.delivered} sent · ${stats.replied} replies (${Math.round(stats.replyRate * 100)}%) · ${stats.optedOut} opt-outs`,
+    summary: `${stats.delivered} delivered | ${stats.failed} failed/paused | ${stats.queued} queued | ${stats.replied} replies (${Math.round(stats.replyRate * 100)}%) | ${stats.optedOut} opt-outs`,
     stats: {
       delivered: stats.delivered,
+      failed: stats.failed,
+      queued: stats.queued,
       replied: stats.replied,
       optedOut: stats.optedOut,
       totalLeads: stats.totalLeads,
