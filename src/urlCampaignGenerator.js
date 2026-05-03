@@ -20,6 +20,13 @@ function isEnabled() {
   return Boolean(String(process.env.ANTHROPIC_API_KEY || "").trim());
 }
 
+function normalizeHttpUrl(input) {
+  const raw = String(input || "").trim();
+  if (!raw) return "";
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return raw;
+  return `https://${raw}`;
+}
+
 async function fetchUrl(url) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 12_000);
@@ -153,7 +160,7 @@ async function generateFromUrl({ url, audienceHint = "", offerHint = "" }) {
     throw err;
   }
   let parsedUrl;
-  try { parsedUrl = new URL(url); }
+  try { parsedUrl = new URL(normalizeHttpUrl(url)); }
   catch {
     const err = new Error("Invalid URL");
     // @ts-ignore
@@ -216,4 +223,4 @@ async function generateFromUrl({ url, audienceHint = "", offerHint = "" }) {
   };
 }
 
-module.exports = { generateFromUrl, fetchUrl, isEnabled, MAX_HTML_BYTES, MAX_TEXT_CHARS };
+module.exports = { generateFromUrl, fetchUrl, isEnabled, normalizeHttpUrl, MAX_HTML_BYTES, MAX_TEXT_CHARS };

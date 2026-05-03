@@ -3077,9 +3077,9 @@ function promptGenerateFromUrl() {
     overlay.innerHTML = `
       <div class="dlg-card" role="dialog" aria-modal="true" aria-labelledby="url-gen-title">
         <h3 id="url-gen-title" class="dlg-title">Generate campaign from URL</h3>
-        <p class="dlg-message">Paste a product, landing page, or offer URL. Audience and offer hints are optional but make the campaign sharper.</p>
+        <p class="dlg-message">Paste a product, landing page, or offer URL. You can type example.com/offer; Mastery will add https:// automatically.</p>
         <label class="dlg-label">URL</label>
-        <input class="dlg-input" data-url-gen="url" placeholder="https://example.com/offer">
+        <input class="dlg-input" data-url-gen="url" placeholder="example.com/offer">
         <label class="dlg-label">Audience hint</label>
         <input class="dlg-input" data-url-gen="audience" value="${escapeHtml($("#audience")?.value || "")}" placeholder="Local business owners">
         <label class="dlg-label">Offer hint</label>
@@ -3113,6 +3113,13 @@ function promptGenerateFromUrl() {
   });
 }
 
+function normalizeUrlForGeneration(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return raw;
+  return `https://${raw}`;
+}
+
 async function generateCampaignFromUrl(button) {
   const input = await promptGenerateFromUrl();
   if (!input) return;
@@ -3120,6 +3127,7 @@ async function generateCampaignFromUrl(button) {
     notify("Paste a URL first.", { type: "error" });
     return;
   }
+  input.url = normalizeUrlForGeneration(input.url);
   const original = button.textContent;
   button.disabled = true;
   button.textContent = "Generating from URL";

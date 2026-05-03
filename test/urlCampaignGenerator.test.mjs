@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
-const { isEnabled, generateFromUrl } = require("../src/urlCampaignGenerator");
+const { isEnabled, generateFromUrl, normalizeHttpUrl } = require("../src/urlCampaignGenerator");
 
 describe("urlCampaignGenerator.isEnabled", () => {
   let prev;
@@ -45,5 +45,16 @@ describe("generateFromUrl - input validation", () => {
   it("rejects non-http(s) protocols", async () => {
     process.env.ANTHROPIC_API_KEY = "k";
     await expect(generateFromUrl({ url: "ftp://x.com" })).rejects.toThrow(/http\(s\)/);
+  });
+});
+
+describe("normalizeHttpUrl", () => {
+  it("adds https to bare domains and paths", () => {
+    expect(normalizeHttpUrl("example.com/offer")).toBe("https://example.com/offer");
+  });
+
+  it("keeps explicit http and https URLs", () => {
+    expect(normalizeHttpUrl("http://example.com")).toBe("http://example.com");
+    expect(normalizeHttpUrl("https://example.com")).toBe("https://example.com");
   });
 });
