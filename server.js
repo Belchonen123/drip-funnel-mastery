@@ -298,11 +298,16 @@ function convexBranches(branches) {
 
 function convexUser(user) {
   const tenantId = currentTenantId();
+  const fallbackName =
+    (typeof user.email === "string" && user.email.includes("@") ? user.email.split("@")[0] : "") ||
+    "Operator";
   return {
     tenantId,
     localId: user.id || user.email || `${tenantId}:operator`,
     email: cleanOptional(user.email),
-    name: cleanOptional(user.name),
+    // Convex schema allows missing `name`, but giving a default avoids validation issues
+    // and makes the CRM nicer out of the box.
+    name: cleanOptional(user.name) || fallbackName,
     role: user.role || "operator",
     createdAt: user.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString()

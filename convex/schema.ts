@@ -29,13 +29,16 @@ export default defineSchema({
   }).index("by_localId", ["localId"]),
 
   users: defineTable({
-    localId: v.string(),
+    // Some legacy rows may be partially populated (ex: only `email`).
+    // Keep these optional so schema deploys don't fail; upserts will backfill.
+    localId: v.optional(v.string()),
     tenantId: v.optional(v.string()),
     email: v.string(),
-    name: v.string(),
-    role: v.string(),
-    createdAt: v.string(),
-    updatedAt: v.string()
+    // Some operator/system users are created without a display name.
+    name: v.optional(v.string()),
+    role: v.optional(v.string()),
+    createdAt: v.optional(v.string()),
+    updatedAt: v.optional(v.string())
   })
     .index("by_localId", ["localId"])
     .index("by_tenant_email", ["tenantId", "email"]),

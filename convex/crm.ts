@@ -27,7 +27,7 @@ const userArgs = {
   localId: v.string(),
   tenantId: v.optional(v.string()),
   email: v.string(),
-  name: v.string(),
+  name: v.optional(v.string()),
   role: v.string(),
   createdAt: v.string(),
   updatedAt: v.string()
@@ -229,7 +229,16 @@ export const upsertTenant = mutation({
 
 export const upsertUser = mutation({
   args: userArgs,
-  handler: async (ctx, args) => upsertByLocal(ctx, "users", args)
+  handler: async (ctx, args) => {
+    const safeName =
+      typeof args.name === "string" && args.name.trim()
+        ? args.name.trim()
+        : undefined;
+    return upsertByLocal(ctx, "users", {
+      ...args,
+      name: safeName
+    });
+  }
 });
 
 export const upsertLead = mutation({
