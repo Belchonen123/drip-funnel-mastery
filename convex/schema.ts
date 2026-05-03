@@ -139,6 +139,7 @@ export default defineSchema({
     variantIndex: v.optional(v.number()),
     agentUsed: v.optional(v.string()),
     agentSource: v.optional(v.string()),
+    requestedAgentId: v.optional(v.string()),
     recordingUrl: v.optional(v.string()),
     callLogUrl: v.optional(v.string()),
     transcript: v.optional(v.string()),
