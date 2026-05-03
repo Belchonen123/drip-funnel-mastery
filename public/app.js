@@ -1871,9 +1871,12 @@ function renderDncList(list = state.dnc) {
   const root = $("#dncList");
   if (!root) return;
   root.innerHTML = list.length ? list.map((lead) => `
-    <div class="suppression-row">
-      <strong>${escapeHtml(lead.name || "Unnamed lead")}</strong>
-      <p>${escapeHtml(lead.email || "No email")} / ${escapeHtml(lead.phone || "No phone")}</p>
+    <div class="suppression-row" data-lead-id="${escapeHtml(lead.id || "")}">
+      <div>
+        <strong>${escapeHtml(lead.name || "Unnamed lead")}</strong>
+        <p>${escapeHtml(lead.email || "No email")} / ${escapeHtml(lead.phone || "No phone")}</p>
+      </div>
+      <button type="button" class="secondary-button compact-action" data-optin-lead="${escapeHtml(lead.id || "")}">Opt back in</button>
     </div>
   `).join("") : `<div class="empty-state compact-empty"><span>No suppressed leads.</span></div>`;
 }
@@ -3312,6 +3315,27 @@ async function handleManualOptOut(button) {
     button.textContent = original;
   }
 }
+async function handleManualOptIn(button) {
+  const leadId = button.dataset.optinLead;
+  if (!leadId) return;
+  const confirmed = await confirmAction("Only opt this lead back in if they gave permission to be contacted again. This removes them from suppression and requeues touches paused by the opt-out.", { title: "Opt lead back in?", confirmLabel: "Opt back in" });
+  if (!confirmed) return;
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = "Opting in...";
+  try {
+    const result = await api(`/api/leads/${encodeURIComponent(leadId)}/optin`, { method: "POST", timeoutMs: 90000 });
+    state.dnc = state.dnc.filter((lead) => lead.id !== leadId);
+    renderDncList();
+    await refreshCrm({ skipAuthPrompt: true });
+    toast(`Lead opted back in. Requeued ${result.requeuedCount || 0} suppressed touches.`, "success");
+  } catch (error) {
+    notify(error.message, { title: "Opt-in failed", type: "error" });
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+}
 $("#scoreLeadAi").addEventListener("click", (event) => scoreLeadWithAi($("#leadEditorId").value, event.currentTarget));
 async function handleCallLeadNow(button) {
   const lead = { ...(state.currentLeadDetail || {}), ...currentLeadEditorPayload() };
@@ -3357,13 +3381,14 @@ async function handleCallLeadNow(button) {
   }
 }
 document.addEventListener("click", async (event) => {
-  const button = event.target.closest("#manualOptOut, #callLeadNow");
+  const button = event.target.closest("#manualOptOut, #callLeadNow, [data-optin-lead]");
   if (!button) return;
   event.preventDefault();
   event.stopPropagation();
   if (button.disabled) return;
   if (button.id === "manualOptOut") await handleManualOptOut(button);
   if (button.id === "callLeadNow") await handleCallLeadNow(button);
+  if (button.dataset.optinLead) await handleManualOptIn(button);
 });
 $("#rewriteActivityTop").addEventListener("click", () => rewriteCurrentActivity($("#rewriteActivityTop")));
 $("#addActivityVariant").addEventListener("click", () => {

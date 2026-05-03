@@ -986,6 +986,26 @@ async function applyReplyToLead({ db, lead, channel, text, providerId, fromNumbe
   return { classification, pausedCount, branchEnqueued, aiAction };
 }
 
+function applyManualOptIn(db, lead) {
+  if (!db || !lead) return { requeuedCount: 0, lead: null };
+  const now = new Date().toISOString();
+  lead.optedOut = false;
+  lead.optedOutAt = "";
+  if (/opted out|suppressed|do not contact/i.test(String(lead.stage || ""))) {
+    lead.stage = lead.repliedAt ? "Replied" : "Queued";
+  }
+  lead.updatedAt = now;
+  let requeuedCount = 0;
+  for (const activity of db.activities || []) {
+    if (activity.leadId !== lead.id || activity.status !== "paused_optout") continue;
+    activity.status = "queued";
+    activity.detail = "Requeued after manual opt-in.";
+    activity.updatedAt = now;
+    requeuedCount += 1;
+  }
+  return { requeuedCount, lead };
+}
+
 function verifyRetellSignature(req, rawBuf) {
   const secret = String(process.env.RETELL_WEBHOOK_SECRET || "").trim();
   if (!secret) return true; // verification disabled when no secret configured
@@ -2184,6 +2204,16 @@ async function handleApi(req, res, url) {
     await writeDbAndSyncLeadSlice(db, lead);
     return json(res, 200, { ok: true, leadId: lead.id, optedOut: Boolean(lead.optedOut), stage: lead.stage, pausedCount: result.pausedCount });
   }
+  if (req.method === "POST" && url.pathname.match(/^\/api\/leads\/[^/]+\/optin$/)) {
+    const leadId = decodeURIComponent(url.pathname.split("/")[3]);
+    const db = await readDb();
+    const lead = db.leads.find((l) => l.id === leadId);
+    if (!lead) return json(res, 404, { error: "Lead not found" });
+    const result = applyManualOptIn(db, lead);
+    await writeDbAndSync(db);
+    sse.broadcast("lead.opted_in", { leadId: lead.id, requeuedCount: result.requeuedCount });
+    return json(res, 200, { ok: true, leadId: lead.id, optedOut: false, stage: lead.stage, requeuedCount: result.requeuedCount });
+  }
   return json(res, 404, { error: "Not found" });
 }
 
@@ -2269,6 +2299,7 @@ module.exports.findLeadIndex = findLeadIndex;
 module.exports.findLeadByPhone = findLeadByPhone;
 module.exports.normalizePhone = normalizePhone;
 module.exports.applyReplyToLead = applyReplyToLead;
+module.exports.applyManualOptIn = applyManualOptIn;
 module.exports.applyRetryBackoff = applyRetryBackoff;
 module.exports.dueDateForStep = dueDateForStep;
 

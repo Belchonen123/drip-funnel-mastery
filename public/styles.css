@@ -87,6 +87,8 @@ h3 {
   display: grid;
   grid-template-columns: 244px minmax(0, 1fr);
   min-height: 100vh;
+  max-width: 100%;
+  overflow-x: hidden;
   transition: grid-template-columns 180ms ease;
 }
 
@@ -228,6 +230,8 @@ body.sidebar-collapsed .side-nav button::before {
 
 .app-content {
   min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
   padding: 16px 24px 40px;
 }
 
@@ -890,16 +894,22 @@ button:active {
   grid-template-columns: 240px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .leads-main {
   display: grid;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .lead-filter-bar {
   grid-template-columns: repeat(4, minmax(150px, 1fr));
   align-items: end;
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: #fff;
@@ -985,12 +995,29 @@ button:active {
 
 .data-table-wrap {
   overflow: auto;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .data-table {
   width: 100%;
   border-collapse: collapse;
   min-width: 760px;
+}
+
+.leads-table {
+  table-layout: fixed;
+  min-width: 720px;
+}
+
+.leads-table th:first-child,
+.leads-table td:first-child {
+  width: 44px;
+}
+
+.leads-table th:nth-child(6),
+.leads-table td:nth-child(6) {
+  width: 120px;
 }
 
 .compact-table {
@@ -1011,6 +1038,7 @@ button:active {
   padding: 11px 10px;
   text-align: left;
   vertical-align: middle;
+  overflow-wrap: anywhere;
 }
 
 .data-table th {
@@ -1373,6 +1401,23 @@ button:active {
   background: var(--panel-soft);
   padding: 12px;
   box-shadow: var(--shadow-xs);
+}
+
+.suppression-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+}
+
+.suppression-row p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.compact-action {
+  white-space: nowrap;
 }
 
 .campaign-control-list,
@@ -1993,6 +2038,12 @@ button:active {
 
   .kanban-board {
     grid-template-columns: repeat(3, minmax(220px, 1fr));
+  }
+}
+
+@media (max-width: 1320px) {
+  .lead-filter-bar {
+    grid-template-columns: repeat(2, minmax(160px, 1fr));
   }
 }
 

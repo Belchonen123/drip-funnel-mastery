@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
-const { applyReplyToLead, normalizePhone, findLeadByPhone } = require("../server");
+const { applyReplyToLead, applyManualOptIn, normalizePhone, findLeadByPhone } = require("../server");
 
 function makeDb() {
   return {
@@ -64,6 +64,21 @@ describe("applyReplyToLead - opt-out", () => {
       title: "Manual opt-out",
       provider: "crm"
     });
+  });
+
+  it("manual opt-in clears suppression and requeues opt-out-paused touches", async () => {
+    const db = makeDb();
+    await applyReplyToLead({ db, lead: db.leads[0], channel: "manual", text: "STOP (manual)", providerId: null, fromNumber: "", useAi: false });
+
+    const result = applyManualOptIn(db, db.leads[0]);
+
+    expect(result.requeuedCount).toBe(2);
+    expect(db.leads[0].optedOut).toBe(false);
+    expect(db.leads[0].optedOutAt).toBe("");
+    expect(db.leads[0].stage).toBe("Replied");
+    expect(db.activities.find((a) => a.id === "a1").status).toBe("queued");
+    expect(db.activities.find((a) => a.id === "a2").status).toBe("queued");
+    expect(db.activities.find((a) => a.id === "a3").status).toBe("started");
   });
 });
 
