@@ -22,10 +22,17 @@ describe("applyRetryBackoff", () => {
 });
 
 describe("dueDateForStep with quiet hours", () => {
-  it("pushes 3am-ET due time forward to morning", () => {
+  it("keeps operator-triggered first-wave steps immediate", () => {
     const startedAt = "2026-03-04T07:00:00Z"; // 2am ET
     const campaign = { schedule: { timezone: "America/New_York", quietHoursStart: 20, quietHoursEnd: 9 } };
     const out = dueDateForStep(startedAt, { delayMinutes: 0 }, campaign);
+    expect(new Date(out).getTime()).toBe(new Date(startedAt).getTime());
+  });
+
+  it("pushes delayed 3am-ET due time forward to morning", () => {
+    const startedAt = "2026-03-04T06:55:00Z"; // 1:55am ET
+    const campaign = { schedule: { timezone: "America/New_York", quietHoursStart: 20, quietHoursEnd: 9 } };
+    const out = dueDateForStep(startedAt, { delayMinutes: 5 }, campaign);
     const hour = new Date(out).getUTCHours();
     // 9am ET in March (EDT/EST boundary handled by Intl): 13 or 14 UTC.
     expect([13, 14]).toContain(hour);

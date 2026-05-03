@@ -1106,6 +1106,10 @@ function findLeadIndex(leads, lead) {
 function dueDateForStep(startedAt, step, campaign = null, lead = null) {
   const delay = Number.isFinite(Number(step.delayMinutes)) ? Number(step.delayMinutes) : 0;
   let target = new Date(new Date(startedAt).getTime() + delay * 60 * 1000).toISOString();
+  // The first-wave launch steps are explicitly operator-triggered live sends.
+  // Honor "Launch wave - immediately" instead of quietly pushing them to the
+  // next business window; later drip touches still respect quiet hours.
+  if (delay === 0) return target;
   // Send-time optimization: shift toward the lead's preferred reply hour
   // BEFORE applying quiet hours (so quiet hours can still bump it later
   // if the preferred hour happens to fall in a quiet window).
