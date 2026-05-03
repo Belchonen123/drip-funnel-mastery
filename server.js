@@ -2210,7 +2210,7 @@ async function handleApi(req, res, url) {
     const lead = db.leads.find((l) => l.id === leadId);
     if (!lead) return json(res, 404, { error: "Lead not found" });
     const result = applyManualOptIn(db, lead);
-    await writeDbAndSync(db);
+    await writeDbAndSyncLeadSlice(db, lead);
     sse.broadcast("lead.opted_in", { leadId: lead.id, requeuedCount: result.requeuedCount });
     return json(res, 200, { ok: true, leadId: lead.id, optedOut: false, stage: lead.stage, requeuedCount: result.requeuedCount });
   }
