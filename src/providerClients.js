@@ -144,6 +144,150 @@ function failureDetail(json) {
   return "Provider rejected the request.";
 }
 
+function retellEngine(agent) {
+  return (agent && agent.response_engine) || {};
+}
+
+function retellEngineType(agent) {
+  return String(retellEngine(agent).type || "").trim();
+}
+
+function retellLlmId(agent) {
+  const engine = retellEngine(agent);
+  return engine.llm_id || engine.llmId || "";
+}
+
+function isRetellLlmAgent(agent) {
+  return Boolean(retellLlmId(agent));
+}
+
+function buildGeneratedCallerPrompt() {
+  return [
+    "You are the generated AI caller for Drip Funnel Mastery.",
+    "Your only job is to run the exact campaign-specific call below in a natural voice.",
+    "",
+    "Current lead:",
+    "- Name: {{lead_name}}",
+    "- Company: {{lead_company}}",
+    "",
+    "Current campaign:",
+    "- Name: {{campaign_name}}",
+    "- Goal: {{campaign_goal}}",
+    "",
+    "Campaign call script:",
+    "{{call_script}}",
+    "",
+    "Rules:",
+    "- The campaign call script is the source of truth for this call.",
+    "- Do not use any old Retell dashboard script, inbound intake script, or unrelated company script.",
+    "- Do not mention Alegria Home Care, home care, or inbound intake unless those words appear in the campaign call script.",
+    "- Start the call with the script's opening idea, then adapt naturally to the lead's response.",
+    "- Keep the call concise, conversational, and focused on booking or confirming the next useful step.",
+    "- If the lead asks not to be contacted again, politely acknowledge and end the call."
+  ].join("\n");
+}
+
+function generatedAgentName(campaign) {
+  const raw = String((campaign && campaign.name) || "Campaign").replace(/\s+/g, " ").trim();
+  return `Drip Generated Caller - ${raw}`.slice(0, 80);
+}
+
+async function getRetellAgent(agentId) {
+  if (!has(process.env.RETELL_API_KEY)) return { ok: false, detail: "Missing RETELL_API_KEY." };
+  if (!agentId) return { ok: false, detail: "agentId is required." };
+  const agentResp = await httpJson(`https://api.retellai.com/get-agent/${encodeURIComponent(agentId)}`, {
+    method: "GET",
+    headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` },
+    timeoutMs: 8000
+  });
+  return agentResp.ok
+    ? { ok: true, agent: agentResp.json }
+    : { ok: false, detail: `get-agent failed: ${failureDetail(agentResp.json)}` };
+}
+
+function generatedAgentBody(baseAgent, llmId, campaign) {
+  const body = {
+    response_engine: { type: "retell-llm", llm_id: llmId },
+    agent_name: generatedAgentName(campaign)
+  };
+  const copyKeys = [
+    "voice_id",
+    "voice_model",
+    "voice_temperature",
+    "voice_speed",
+    "volume",
+    "responsiveness",
+    "interruption_sensitivity",
+    "enable_backchannel",
+    "backchannel_frequency",
+    "backchannel_words",
+    "ambient_sound",
+    "ambient_sound_volume",
+    "language",
+    "end_call_after_silence_ms",
+    "max_call_duration_ms",
+    "normalize_for_speech",
+    "pronunciation_dictionary",
+    "boosted_keywords"
+  ];
+  for (const key of copyKeys) {
+    if (baseAgent && baseAgent[key] !== undefined && baseAgent[key] !== null && baseAgent[key] !== "") {
+      body[key] = baseAgent[key];
+    }
+  }
+  return body;
+}
+
+async function createGeneratedRetellAgent(baseAgentId, campaign) {
+  if (!has(process.env.RETELL_API_KEY)) return { ok: false, detail: "Missing RETELL_API_KEY." };
+  if (!baseAgentId) return { ok: false, detail: "baseAgentId is required." };
+  if (process.env.RETELL_AUTO_GENERATED_AGENTS === "0") {
+    return { ok: false, detail: "Selected agent is a Retell conversation-flow agent. RETELL_AUTO_GENERATED_AGENTS=0 disables generated prompt callers." };
+  }
+  const base = await getRetellAgent(baseAgentId);
+  if (!base.ok) return base;
+  if (isRetellLlmAgent(base.agent)) {
+    return { ok: true, agentId: baseAgentId, llmId: retellLlmId(base.agent), reused: true, detail: "Selected agent already uses a Retell LLM." };
+  }
+
+  const llmResp = await httpJson("https://api.retellai.com/create-retell-llm", {
+    headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` },
+    body: {
+      general_prompt: buildGeneratedCallerPrompt(),
+      model: process.env.RETELL_GENERATED_LLM_MODEL || "gpt-4o-mini",
+      start_speaker: "agent"
+    },
+    timeoutMs: 10000
+  });
+  if (!llmResp.ok) return { ok: false, detail: `create-retell-llm failed: ${failureDetail(llmResp.json)}` };
+  const llmId = llmResp.json.llm_id || llmResp.json.llmId || llmResp.json.id;
+  if (!llmId) return { ok: false, detail: "create-retell-llm succeeded but did not return llm_id." };
+
+  const agentResp = await httpJson("https://api.retellai.com/create-agent", {
+    headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` },
+    body: generatedAgentBody(base.agent, llmId, campaign),
+    timeoutMs: 10000
+  });
+  if (!agentResp.ok) return { ok: false, llmId, detail: `create-agent failed: ${failureDetail(agentResp.json)}` };
+  const agentId = agentResp.json.agent_id || agentResp.json.agentId || agentResp.json.id;
+  if (!agentId) return { ok: false, llmId, detail: "create-agent succeeded but did not return agent_id." };
+
+  const publishResp = await httpJson(`https://api.retellai.com/publish-agent/${encodeURIComponent(agentId)}`, {
+    headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` },
+    body: {},
+    timeoutMs: 10000
+  });
+  if (!publishResp.ok) return { ok: false, llmId, agentId, detail: `publish-agent failed: ${failureDetail(publishResp.json)}` };
+  return {
+    ok: true,
+    llmId,
+    agentId,
+    baseAgentId,
+    reused: false,
+    detail: `Generated Retell LLM caller ${agentId} from base agent ${baseAgentId}.`
+  };
+}
+
 async function sendEmail(context) {
   const message = render(context.step.body, context);
   const html = context.step.html ? render(context.step.html, context) : "";
@@ -248,6 +392,55 @@ async function startAiCall(context, selectedAgentId) {
     };
   }
 
+  const requestedAgentId = agentId;
+  let generatedAgent = null;
+  let agentResolveNote = "";
+  if (process.env.RETELL_AUTO_PROMPT_UPDATE !== "0") {
+    const cachedGenerated = String((context.campaign && context.campaign.retellGeneratedAgentId) || "").trim();
+    if (cachedGenerated && String(context.campaign.retellBaseAgentId || "") === requestedAgentId) {
+      agentId = cachedGenerated;
+      agentSource = "campaign-generated";
+      agentResolveNote = ` Generated prompt caller reused from campaign: ${agentId}.`;
+    } else {
+      const selected = await getRetellAgent(requestedAgentId);
+      if (!selected.ok) {
+        return {
+          status: "failed",
+          provider: "retell",
+          id: null,
+          agentId: requestedAgentId,
+          requestedAgentId,
+          agentSource,
+          detail: selected.detail
+        };
+      }
+      if (!isRetellLlmAgent(selected.agent)) {
+        generatedAgent = await createGeneratedRetellAgent(requestedAgentId, context.campaign);
+        if (!generatedAgent.ok) {
+          return {
+            status: "failed",
+            provider: "retell",
+            id: null,
+            agentId: requestedAgentId,
+            requestedAgentId,
+            agentSource,
+            detail: `Selected Retell agent is a ${retellEngineType(selected.agent) || "non-LLM"} agent, so it cannot receive the generated campaign script. ${generatedAgent.detail}`
+          };
+        }
+        agentId = generatedAgent.agentId;
+        agentSource = "campaign-generated";
+        if (context.campaign) {
+          context.campaign.retellBaseAgentId = requestedAgentId;
+          context.campaign.retellGeneratedAgentId = generatedAgent.agentId;
+          context.campaign.retellGeneratedLlmId = generatedAgent.llmId;
+        }
+        agentResolveNote = generatedAgent.reused
+          ? ` Selected agent already uses Retell LLM ${generatedAgent.llmId}.`
+          : ` Created generated prompt caller ${agentId} from base agent ${requestedAgentId}.`;
+      }
+    }
+  }
+
   // Optional: push the campaign's call script into the Retell LLM as the
   // agent's general_prompt, so the AI actually says what's in the touch map
   // instead of running off whatever generic prompt the agent was created
@@ -303,16 +496,16 @@ async function startAiCall(context, selectedAgentId) {
     ? (promptUpdate.ok ? " Prompt synced." : ` Prompt sync skipped: ${promptUpdate.detail}.`)
     : "";
   const agentNote = agentId
-    ? ` Agent requested: ${agentId} (source: ${agentSource}).${actualAgentId && actualAgentId !== agentId ? ` Retell returned agent: ${actualAgentId}.` : ""}`
+    ? ` Agent requested: ${requestedAgentId} (source: ${agentSource}).${agentId !== requestedAgentId ? ` Using generated caller: ${agentId}.` : ""}${actualAgentId && actualAgentId !== agentId ? ` Retell returned agent: ${actualAgentId}.` : ""}`
     : ` Agent: phone-number default (no override sent).`;
   return {
     status: result.ok ? "started" : "failed",
     provider: "retell",
     id: result.json.call_id || result.json.callId,
     agentId: actualAgentId,
-    requestedAgentId: agentId || null,
+    requestedAgentId: requestedAgentId || null,
     agentSource,
-    detail: result.ok ? `Retell AI phone call started.${agentNote}${promptNote}` : failureDetail(result.json)
+    detail: result.ok ? `Retell AI phone call started.${agentNote}${agentResolveNote}${promptNote}` : failureDetail(result.json)
   };
 }
 
@@ -404,7 +597,10 @@ async function listRetellAgents() {
       name: agent.agent_name || agent.name || "Unnamed agent",
       status: outboundDefaults.has(id) ? "published - phone default" : "published",
       version,
-      isPhoneDefault: outboundDefaults.has(id)
+      isPhoneDefault: outboundDefaults.has(id),
+      engineType: retellEngineType(agent) || "unknown",
+      canReceiveGeneratedPrompt: isRetellLlmAgent(agent),
+      generatedPromptMode: isRetellLlmAgent(agent) ? "direct LLM prompt sync" : "auto-generated LLM caller"
     };
     const existing = byId.get(id);
     if (!existing || item.isPhoneDefault || item.version > existing.version) byId.set(id, item);
@@ -421,4 +617,19 @@ async function listRetellAgents() {
   };
 }
 
-module.exports = { ENV_KEYS, sendEmail, sendSms, startAiCall, getAiCall, listRetellAgents, listRetellPhoneNumbers, providerStatus, httpJson, updateRetellAgentPrompt };
+module.exports = {
+  ENV_KEYS,
+  sendEmail,
+  sendSms,
+  startAiCall,
+  getAiCall,
+  listRetellAgents,
+  listRetellPhoneNumbers,
+  providerStatus,
+  httpJson,
+  updateRetellAgentPrompt,
+  buildGeneratedCallerPrompt,
+  createGeneratedRetellAgent,
+  isRetellLlmAgent,
+  retellEngineType
+};

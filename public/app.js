@@ -1642,7 +1642,7 @@ async function renderAgentResolution(campaignId) {
   try {
     const data = await api(`/api/calls/agent-resolution?campaignId=${encodeURIComponent(campaignId)}`, { skipAuthPrompt: true });
     const source = data.source || "";
-    const sourceClass = source === "campaign" ? "chip-green" : source === "env" ? "chip-amber" : "chip-red";
+    const sourceClass = source === "campaign" || source === "campaign-generated" ? "chip-green" : source === "env" ? "chip-amber" : "chip-red";
     root.innerHTML = `
       <article class="agent-resolution-card">
         <div class="panel-head compact-head">
@@ -1652,6 +1652,8 @@ async function renderAgentResolution(campaignId) {
         <div class="fact-grid compact-facts">
           <div><span>Will use</span><strong>${escapeHtml(data.wouldUse || "phone-number default")}</strong></div>
           <div><span>Campaign</span><strong>${escapeHtml(data.campaignAgent || "none")}</strong></div>
+          ${data.generatedAgent ? `<div><span>Generated caller</span><strong>${escapeHtml(data.generatedAgent)}</strong></div>` : ""}
+          ${data.baseAgent ? `<div><span>Base agent</span><strong>${escapeHtml(data.baseAgent)}</strong></div>` : ""}
           <div><span>Env default</span><strong>${escapeHtml(data.envAgent || "none")}</strong></div>
         </div>
         <p>${escapeHtml(data.note || "")}</p>
@@ -2996,7 +2998,7 @@ async function loadAgents(options = {}) {
   ` : "";
   const existingAgents = result.agents.filter((agent) => String(agent.id || "") !== String(recommended?.id || ""));
   select.innerHTML = generatedOption + `<option value="">Choose an existing Retell agent instead</option>` + existingAgents.map((agent) => (
-    `<option value="${escapeHtml(agent.id)}">Use existing agent - ${escapeHtml(agent.name)} (${escapeHtml(agent.status)})</option>`
+    `<option value="${escapeHtml(agent.id)}">Use existing agent - ${escapeHtml(agent.name)} (${escapeHtml(agent.generatedPromptMode || agent.status)})</option>`
   )).join("");
   if (recommended?.id) select.value = recommended.id;
   $("#agentWrap").classList.remove("hidden");

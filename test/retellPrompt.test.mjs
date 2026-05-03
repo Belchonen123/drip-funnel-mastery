@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
-const { updateRetellAgentPrompt } = require("../src/providerClients");
+const { buildGeneratedCallerPrompt, isRetellLlmAgent, retellEngineType, updateRetellAgentPrompt } = require("../src/providerClients");
 
 describe("updateRetellAgentPrompt", () => {
   let prevKey;
@@ -22,5 +22,20 @@ describe("updateRetellAgentPrompt", () => {
     process.env.RETELL_API_KEY = "test_key";
     expect((await updateRetellAgentPrompt("", "hi")).ok).toBe(false);
     expect((await updateRetellAgentPrompt("agent_1", "")).ok).toBe(false);
+  });
+});
+
+describe("generated Retell caller prompt", () => {
+  it("forces the generated call script to be the source of truth", () => {
+    const prompt = buildGeneratedCallerPrompt();
+    expect(prompt).toContain("{{call_script}}");
+    expect(prompt).toContain("source of truth");
+    expect(prompt).toContain("Do not use any old Retell dashboard script");
+  });
+
+  it("detects LLM-backed vs conversation-flow agents", () => {
+    expect(isRetellLlmAgent({ response_engine: { type: "retell-llm", llm_id: "llm_1" } })).toBe(true);
+    expect(isRetellLlmAgent({ response_engine: { type: "conversation-flow", conversation_flow_id: "flow_1" } })).toBe(false);
+    expect(retellEngineType({ response_engine: { type: "conversation-flow" } })).toBe("conversation-flow");
   });
 });

@@ -1982,12 +1982,16 @@ async function handleApi(req, res, url) {
     const db = await readDb();
     const campaign = campaignId ? (db.campaigns || []).find((c) => c.id === campaignId) : null;
     const campaignAgent = campaign && campaign.retellAgentId ? String(campaign.retellAgentId).trim() : "";
+    const generatedAgent = campaign && campaign.retellGeneratedAgentId ? String(campaign.retellGeneratedAgentId).trim() : "";
+    const baseAgent = campaign && campaign.retellBaseAgentId ? String(campaign.retellBaseAgentId).trim() : "";
     const envAgent = String(process.env.RETELL_AGENT_ID || "").trim();
-    const wouldUse = campaignAgent || envAgent || null;
-    const source = campaignAgent ? "campaign" : (envAgent ? "env" : "phone-number-default");
+    const wouldUse = generatedAgent || campaignAgent || envAgent || null;
+    const source = generatedAgent ? "campaign-generated" : (campaignAgent ? "campaign" : (envAgent ? "env" : "phone-number-default"));
     return json(res, 200, {
       campaignId: campaignId || null,
       campaignAgent: campaignAgent || null,
+      generatedAgent: generatedAgent || null,
+      baseAgent: baseAgent || null,
       envAgent: envAgent || null,
       wouldUse,
       source,
@@ -1995,6 +1999,8 @@ async function handleApi(req, res, url) {
         ? "No campaign-level agent set AND no RETELL_AGENT_ID env. Calls are blocked until an agent is selected, so Retell cannot silently use the phone number's dashboard default."
         : source === "env"
         ? "Will use the env-default agent. To use a per-campaign agent, set campaign.retellAgentId at launch (or PATCH /api/campaigns/:id/agent)."
+        : source === "campaign-generated"
+        ? "Will use the generated Retell LLM caller created from the selected campaign agent, so the prompt-generated script is the agent brain."
         : "Will use the campaign's per-launch agent override."
     });
   }
