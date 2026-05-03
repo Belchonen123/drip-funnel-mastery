@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const { validate, schemas } = require("../src/schemas");
+const { telnyxDeliveryResult } = require("../src/providerClients");
 
 describe("validate / schemas.callStart", () => {
   it("requires phone", () => {
@@ -13,6 +14,20 @@ describe("validate / schemas.callStart", () => {
     expect(out.leadId).toBe("lead_123");
     expect(out.phone).toBe("+15551234567");
     expect(out.name).toBe("Ada");
+  });
+});
+
+describe("telnyxDeliveryResult", () => {
+  it("turns Telnyx carrier delivery failure into a failed activity detail", () => {
+    const result = telnyxDeliveryResult({
+      data: {
+        to: [{ status: "delivery_failed" }],
+        errors: [{ title: "Not 10DLC registered", detail: "The sending number is not 10DLC-registered but is required to be by the carrier." }]
+      }
+    });
+
+    expect(result.status).toBe("failed");
+    expect(result.detail).toMatch(/10DLC/);
   });
 });
 

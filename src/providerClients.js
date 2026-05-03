@@ -144,6 +144,31 @@ function failureDetail(json) {
   return "Provider rejected the request.";
 }
 
+function telnyxDeliveryResult(json) {
+  const data = json && json.data ? json.data : json;
+  const recipient = Array.isArray(data && data.to) ? data.to[0] : null;
+  const deliveryStatus = String((recipient && recipient.status) || data?.status || "").trim();
+  const errors = Array.isArray(data && data.errors) ? data.errors : [];
+  const errorText = errors
+    .map((error) => [error.title, error.detail].filter(Boolean).join(": "))
+    .filter(Boolean)
+    .join(" ");
+  if (deliveryStatus === "delivery_failed" || errors.length) {
+    return {
+      status: "failed",
+      detail: errorText || `Telnyx delivery status: ${deliveryStatus || "failed"}.`
+    };
+  }
+  if (deliveryStatus) {
+    return { status: "sent", detail: `SMS accepted by Telnyx. Delivery status: ${deliveryStatus}.` };
+  }
+  return { status: "sent", detail: "SMS accepted by Telnyx." };
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function retellEngine(agent) {
   return (agent && agent.response_engine) || {};
 }
@@ -370,11 +395,29 @@ async function sendSms(context) {
         text: message
       }
     });
+    const messageId = result.json.data && result.json.data.id;
+    if (result.ok && messageId) {
+      const pollMs = Number(process.env.TELNYX_DELIVERY_POLL_MS || 1200);
+      if (pollMs > 0) await delay(Math.min(pollMs, 5000));
+      const delivery = await httpJson(`https://api.telnyx.com/v2/messages/${encodeURIComponent(messageId)}`, {
+        method: "GET",
+        headers: { authorization: `Bearer ${process.env.TELNYX_API_KEY}` }
+      });
+      if (delivery.ok) {
+        const final = telnyxDeliveryResult(delivery.json);
+        return {
+          status: final.status,
+          provider: "telnyx",
+          id: messageId,
+          detail: final.detail
+        };
+      }
+    }
     return {
       status: result.ok ? "sent" : "failed",
       provider: "telnyx",
-      id: result.json.data && result.json.data.id,
-      detail: result.ok ? "SMS sent by Telnyx." : failureDetail(result.json)
+      id: messageId,
+      detail: result.ok ? "SMS accepted by Telnyx. Delivery status not confirmed yet." : failureDetail(result.json)
     };
   }
   const params = new URLSearchParams({
@@ -670,6 +713,7 @@ module.exports = {
   listRetellPhoneNumbers,
   providerStatus,
   httpJson,
+  telnyxDeliveryResult,
   updateRetellAgentPrompt,
   buildGeneratedCallerPrompt,
   createGeneratedRetellAgent,
