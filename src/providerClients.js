@@ -148,13 +148,21 @@ function failureDetail(json) {
 
 async function sendEmail(context) {
   const message = render(context.step.body, context);
-  const html = context.step.html ? render(context.step.html, context) : "";
+  let html = context.step.html ? render(context.step.html, context) : "";
   if (!context.lead.email) {
     return { status: "skipped", provider: "none", detail: "Lead has no email address." };
   }
   const status = providerStatus();
   if (!status.email.ready) {
     return blocked("Email", "resend", status.email.missing);
+  }
+  // Email tracking: inject open pixel + wrap links so we capture
+  // open/click activity. No-op when EMAIL_TRACKING_BASE_URL is unset.
+  // Uses lazy require to avoid circular import (emailTracking pulls
+  // nothing from providerClients but it's prudent).
+  const tracking = require("./emailTracking");
+  if (html && context.step.activityId && tracking.isEnabled()) {
+    html = tracking.instrument(html, context.step.activityId);
   }
   const payload = {
     from: process.env.EMAIL_FROM,

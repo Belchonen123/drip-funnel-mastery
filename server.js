@@ -20,6 +20,8 @@ const enrichment = require("./src/enrichment");
 const aiEnrichment = require("./src/aiEnrichment");
 const { buildInbox } = require("./src/inbox");
 const { draftReplies } = require("./src/replyDrafter");
+const signatureParser = require("./src/signatureParser");
+const emailTracking = require("./src/emailTracking");
 const aiScoring = require("./src/aiScoring");
 const { recommend } = require("./src/recommendations");
 const { cleanInboundEmail } = require("./src/emailParse");
@@ -60,6 +62,11 @@ const PUBLIC_API_PATHS = new Set([
   "/api/email-webhook/sendgrid",
   "/api/events"
 ]);
+
+// Tracking endpoints are PUBLIC by URL prefix - the recipient's browser
+// loads them with no auth (and shouldn't have any). Treated specially in
+// the auth check below.
+const PUBLIC_API_PREFIXES = ["/api/track/open/", "/api/track/click/"];
 const PUBLIC_API_ROUTES = new Set([
   "POST /api/campaigns/preview",
   "POST /api/campaigns/step-generate"
@@ -462,6 +469,7 @@ function checkApiAuth(req, url) {
   const token = String(process.env.API_AUTH_TOKEN || "").trim();
   if (!token) return true; // auth disabled when no token configured
   if (PUBLIC_API_PATHS.has(url.pathname)) return true;
+  if (PUBLIC_API_PREFIXES.some((p) => url.pathname.startsWith(p))) return true;
   if (PUBLIC_API_ROUTES.has(`${req.method} ${url.pathname}`)) return true;
   const header = String(req.headers["authorization"] || "");
   const match = header.match(/^Bearer\s+(.+)$/i);
@@ -970,7 +978,10 @@ async function executeActivity(activity, db, campaign, lead, selectedAgentId) {
     when: activity.scheduledFor,
     body: activity.body,
     subject: activity.subject || "",
-    html: activity.html || ""
+    html: activity.html || "",
+    // For email tracking: providerClients.sendEmail uses this to inject the
+    // open pixel + wrap links pointing back at /api/track/open|click.
+    activityId: activity.id
   };
   if (activity.channel === "email" && !lead.email) {
     return {
@@ -1728,8 +1739,63 @@ async function handleApi(req, res, url) {
       };
       const attribution = lead ? replyAttribution.attribute(db, lead.id, headersBlob) : { matchedActivityId: null, ids: [] };
       const result = await applyReplyToLead({ db, lead, channel: "email", text: cleanText, providerId: messageId, fromNumber: fromAddress, inboundSubject, replyToActivityId: attribution.matchedActivityId });
+      // Signature parser: pull lead facts (name/title/company/phone/linkedin)
+      // out of the signature block at the bottom of the cleaned reply, then
+      // merge into the lead WITHOUT overwriting existing values.
+      if (lead) {
+        const sig = signatureParser.parseSignature(cleanText);
+        if (Object.keys(sig).length) {
+          const merged = require("./src/extractor").mergeIntoLead(lead, signatureParser.toExtraction(sig));
+          if (merged.changedFields.length) {
+            db.activities.unshift({
+              id: id("act"),
+              campaignId: null,
+              leadId: lead.id,
+              channel: "email",
+              title: "Lead enriched from email signature",
+              body: `Set ${merged.changedFields.join(", ")} from signature block`,
+              scheduledFor: "auto",
+              status: "log",
+              provider: "signature_parser",
+              detail: Object.entries(sig).map(([k, v]) => `${k}=${v}`).join(" | "),
+              createdAt: new Date().toISOString()
+            });
+          }
+        }
+      }
       await writeDbAndSync(db);
       return json(res, 200, { ok: true, intent: result.classification.intent, pausedCount: result.pausedCount, attributedToActivity: attribution.matchedActivityId });
+    });
+  }
+  if (req.method === "GET" && url.pathname.match(/^\/api\/track\/open\/[^/]+$/)) {
+    const activityId = decodeURIComponent(url.pathname.split("/")[4]);
+    return await withDbLock("track-open", async () => {
+      const db = await readDb();
+      const a = emailTracking.recordOpen(db, activityId);
+      if (a) await writeDbAndSync(db);
+      // Always respond with the pixel even on miss — the recipient's
+      // browser shouldn't see a 404 leaking activity-existence info.
+      const buf = Buffer.from(emailTracking.PIXEL_GIF_BASE64, "base64");
+      res.writeHead(200, {
+        "content-type": "image/gif",
+        "content-length": String(buf.length),
+        "cache-control": "no-store, no-cache, must-revalidate, max-age=0",
+        "pragma": "no-cache"
+      });
+      res.end(buf);
+    });
+  }
+  if (req.method === "GET" && url.pathname.match(/^\/api\/track\/click\/[^/]+$/)) {
+    const activityId = decodeURIComponent(url.pathname.split("/")[4]);
+    const target = String(url.searchParams.get("to") || "");
+    return await withDbLock("track-click", async () => {
+      const db = await readDb();
+      const { url: redirectUrl } = emailTracking.recordClick(db, activityId, target);
+      if (redirectUrl) await writeDbAndSync(db);
+      // Even on missing/invalid: redirect somewhere safe rather than 404.
+      const dest = redirectUrl || (target && /^https?:\/\//i.test(target) ? target : "/");
+      res.writeHead(302, { location: dest });
+      res.end();
     });
   }
   if (req.method === "GET" && url.pathname === "/api/analytics") {
