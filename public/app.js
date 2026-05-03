@@ -3234,7 +3234,7 @@ $("#leadModeBulk").addEventListener("click", () => setLeadMode("bulk"));
 $("#leadModeSingle").addEventListener("click", () => setLeadMode("single"));
 $("#refreshCrm").addEventListener("click", refreshCrm);
 $("#refreshDnc").addEventListener("click", loadDnc);
-$("#refreshRecommendations").addEventListener("click", () => renderRecommendations());
+$("#refreshRecommendations")?.addEventListener("click", () => renderRecommendations());
 $("#refreshAiResponder").addEventListener("click", loadAiResponderStatus);
 $("#refreshCampaignTemplates")?.addEventListener("click", loadCampaignTemplates);
 $("#generateFromUrl")?.addEventListener("click", (event) => generateCampaignFromUrl(event.currentTarget));
