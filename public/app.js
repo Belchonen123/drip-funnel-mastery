@@ -390,8 +390,8 @@ function recommendedPromptAgent(agents = []) {
 function requireRetellAgentForLiveCalls() {
   const agentId = selectedRetellAgentId();
   if (agentId) return agentId;
-  notify("Choose Generated from this prompt or a specific Retell agent before launching. The generated option uses a base Retell agent, then Mastery syncs this campaign's AI call script before each call so the phone-number dashboard default cannot take over.", {
-    title: "Choose a Retell agent",
+  notify("No published Retell base agent is loaded yet. Check the Retell API key in Settings, then refresh so Mastery can auto-select a base caller and sync this campaign's script before launch.", {
+    title: "Retell agent unavailable",
     type: "error"
   });
   return "";
@@ -2990,7 +2990,7 @@ async function loadAgents(options = {}) {
   const select = $("#retellAgent");
   if (!result.agents || !result.agents.length) {
     select.innerHTML = `<option value="">No published Retell agents found - calls are blocked until one is added</option>`;
-    $("#agentWrap").classList.remove("hidden");
+    $("#agentWrap").classList.add("hidden");
     return;
   }
   const recommended = recommendedPromptAgent(result.agents);
@@ -3004,7 +3004,7 @@ async function loadAgents(options = {}) {
     `<option value="${escapeHtml(agent.id)}">Use existing agent - ${escapeHtml(agent.name)} (${escapeHtml(agent.generatedPromptMode || agent.status)})</option>`
   )).join("");
   if (recommended?.id) select.value = recommended.id;
-  $("#agentWrap").classList.remove("hidden");
+  $("#agentWrap").classList.add("hidden");
 }
 
 async function loadTemplates(options = {}) {
