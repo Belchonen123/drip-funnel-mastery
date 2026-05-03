@@ -25,6 +25,16 @@ describe("buildCampaignFast", () => {
     expect(emails.every((step) => step.subject && !/^Subject:/i.test(step.body))).toBe(true);
     expect(new Set(emails.map((step) => step.subject)).size).toBeGreaterThan(1);
   });
+
+  it("keeps lead-facing copy focused on the prompt instead of internal campaign language", () => {
+    const c = buildCampaignFast("teach math to parents", "parents", "15-minute tutoring assessment", 12);
+    const leadFacing = JSON.stringify(c.steps.map((step) => ({
+      title: step.title,
+      subject: step.subject,
+      body: step.body
+    })));
+    expect(leadFacing).not.toMatch(/\bdrip\b|\bcampaign\b|\bfunnel\b|\bCRM\b|\bautomation\b|\{\{campaign\.name\}\}/i);
+  });
 });
 
 describe("tryJson", () => {
@@ -80,5 +90,22 @@ describe("normalizeAiCampaign", () => {
     const email = out.steps.find((step) => step.channel === "email");
     expect(email.subject).toBe("Custom subject");
     expect(email.body).toBe("Email body");
+  });
+
+  it("cleans internal terms from AI-generated lead-facing copy", () => {
+    const candidate = {
+      steps: [
+        { channel: "call", title: "Campaign call", body: "Call about {{campaign.name}} drip campaign", delayMinutes: 0 },
+        { channel: "sms", title: "Drip SMS", body: "This drip campaign helps {{lead.company}}", delayMinutes: 0 },
+        { channel: "email", title: "CRM email", subject: "Campaign update", body: "Subject: Campaign update\n\nThis CRM automation is from {{campaign.name}}", delayMinutes: 0 }
+      ]
+    };
+    const out = normalizeAiCampaign(candidate, fallback);
+    const leadFacing = JSON.stringify(out.steps.map((step) => ({
+      title: step.title,
+      subject: step.subject,
+      body: step.body
+    })));
+    expect(leadFacing).not.toMatch(/\bdrip\b|\bcampaign\b|\bfunnel\b|\bCRM\b|\bautomation\b|\{\{campaign\.name\}\}/i);
   });
 });

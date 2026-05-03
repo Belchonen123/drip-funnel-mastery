@@ -1411,10 +1411,10 @@ async function orchestrateCampaign(payload) {
       branches[key] = branch.steps;
     }
     campaign = {
-      name: String(payload.campaign.name || "Custom drip").trim() || "Custom drip",
+      name: String(payload.campaign.name || "Custom outreach").trim() || "Custom outreach",
       goal: String(payload.campaign.goal || "convert interest into a conversation").trim(),
       tone: String(payload.campaign.tone || "professional").trim(),
-      summary: String(payload.campaign.summary || "Custom drip campaign.").trim(),
+      summary: String(payload.campaign.summary || "Custom call, SMS, and email outreach.").trim(),
       bookingUrl: String(payload.campaign.bookingUrl || "").trim(),
       generatedBy: "operator",
       steps: validated.steps,
@@ -1530,7 +1530,7 @@ async function startSingleCall(payload) {
     phone: payload.phone,
     email: payload.email || "",
     score: 75,
-    notes: "Single AI call request"
+    notes: "Single call request"
   }, 0);
 
   if (!lead.phone) {
@@ -1541,17 +1541,17 @@ async function startSingleCall(payload) {
 
   const campaign = {
     id: id("cmp"),
-    name: "Direct AI Call",
+    name: "Direct Call",
     goal: payload.goal || "start a helpful sales conversation",
     tone: "professional and concise",
-    summary: "Single Retell AI call launched outside the full drip sequence.",
+    summary: "Single Retell call launched directly for this lead.",
     steps: []
   };
   const step = {
     channel: "call",
-    title: "Direct AI call",
+    title: "Direct call",
     when: "Immediately",
-    body: payload.script || "You are a professional AI appointment setter. Call {{lead.name}} from {{lead.company}}, introduce yourself clearly, ask how you can help, and try to book the next step."
+    body: payload.script || "Call {{lead.name}} from {{lead.company}} with a short, natural opening. Ask one clear question, then pause. If the lead interrupts, stop and answer directly. Keep every turn under two sentences and try to book the next useful step."
   };
 
   const result = await startAiCall({ campaign, lead, step }, payload.retellAgentId);

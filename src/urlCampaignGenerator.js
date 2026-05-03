@@ -76,7 +76,7 @@ async function fetchUrl(url) {
 
 async function askClaudeForCampaign({ url, pageText, audienceHint, offerHint }) {
   const prompt = [
-    "You are designing a multi-channel sales drip campaign for the offer described on the website below.",
+    "You are designing a multi-channel outreach plan for the offer described on the website below.",
     "Return ONLY a JSON object. No markdown, no commentary.",
     "",
     "Required keys:",
@@ -87,6 +87,9 @@ async function askClaudeForCampaign({ url, pageText, audienceHint, offerHint }) 
     "  - First wave MUST include exactly one each of channel='call', 'sms', 'email' with delayMinutes=0",
     "  - Each step: { channel: 'call'|'sms'|'email', title, when, delayMinutes, body, subject? (email only), html? (email only) }",
     "  - body MUST use {{lead.name}} and {{lead.company}} placeholders",
+    "  - body MUST NOT use {{campaign.name}}.",
+    "  - Lead-facing body/subject/call copy must never mention drip, campaign, funnel, CRM, automation, sequence, generated message, bot, or AI system.",
+    "  - Call copy must be short and interruptible: one or two sentences, one question, then pause.",
     "  - delayMinutes spaced like: 0, 0, 0, 60, 1440, 2880, 4320, 10080 (immediate -> 1hr -> 1d -> 2d -> 3d -> 1wk)",
     "",
     "branches.interested: 2-3 steps to fire when the lead replies positively (call ASAP + email recap)",

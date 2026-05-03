@@ -92,10 +92,11 @@ const calendar = require("./integrations/calendar");
 
 function render(template, context) {
   const bookingUrl = calendar.bookingUrlFor(context.campaign);
+  const leadFacingCampaignLabel = context.campaign.offer || context.campaign.goal || "this";
   return String(template || "")
     .replaceAll("{{lead.name}}", context.lead.name)
     .replaceAll("{{lead.company}}", context.lead.company)
-    .replaceAll("{{campaign.name}}", context.campaign.name)
+    .replaceAll("{{campaign.name}}", leadFacingCampaignLabel)
     .replaceAll("{{booking.url}}", bookingUrl);
 }
 
@@ -188,24 +189,25 @@ function isRetellLlmAgent(agent) {
 
 function buildGeneratedCallerPrompt() {
   return [
-    "You are the generated AI caller for Drip Funnel Mastery.",
-    "Your job is to run the campaign-specific call below in short, natural turns.",
+    "You are a concise outbound voice assistant for the specific offer below.",
+    "Your job is to run the call in short, natural, interruptible turns.",
     "",
     "Current lead:",
     "- Name: {{lead_name}}",
     "- Company: {{lead_company}}",
     "",
-    "Current campaign:",
-    "- Name: {{campaign_name}}",
+    "Offer context:",
     "- Goal: {{campaign_goal}}",
     "",
-    "Campaign call script:",
+    "Call plan:",
     "{{call_script}}",
     "",
     "Rules:",
-    "- The campaign call script is the source of truth for this call.",
+    "- The call plan is the source of truth for this call.",
     "- Do not use any old Retell dashboard script, inbound intake script, or unrelated company script.",
     "- Do not mention Alegria Home Care, home care, or inbound intake unless those words appear in the campaign call script.",
+    "- Never tell the lead this is a drip, campaign, funnel, CRM workflow, automation, sequence, generated message, bot, or AI system.",
+    "- Do not mention Drip Funnel Mastery or any internal product name.",
     "- Do not read the full script as a monologue. Use it as the plan for the conversation.",
     "- Keep each speaking turn to 1 or 2 short sentences, then pause.",
     "- Ask one question at a time and wait for the lead.",
@@ -229,8 +231,8 @@ function generatedCallerTuning() {
 }
 
 function generatedAgentName(campaign) {
-  const raw = String((campaign && campaign.name) || "Campaign").replace(/\s+/g, " ").trim();
-  return `Drip Generated Caller - ${raw}`.slice(0, 80);
+  const raw = String((campaign && campaign.name) || "Offer").replace(/\s+/g, " ").trim();
+  return `Offer Caller - ${raw}`.slice(0, 80);
 }
 
 async function getRetellAgent(agentId) {
@@ -528,7 +530,9 @@ async function startAiCall(context, selectedAgentId) {
   let promptUpdate = null;
   if (agentId && process.env.RETELL_AUTO_PROMPT_UPDATE !== "0") {
     const composed = [
-      `You are calling ${context.lead.name || "the lead"}${context.lead.company ? ` from ${context.lead.company}` : ""} on behalf of ${context.campaign.name || "this campaign"}.`,
+      `You are calling ${context.lead.name || "the lead"}${context.lead.company ? ` from ${context.lead.company}` : ""} about a specific offer.`,
+      context.campaign.offer ? `Offer: ${context.campaign.offer}.` : "",
+      context.campaign.description ? `Operator direction: ${context.campaign.description}.` : "",
       context.campaign.goal ? `Goal: ${context.campaign.goal}.` : "",
       context.campaign.tone ? `Tone: ${context.campaign.tone}.` : "",
       "",
@@ -537,6 +541,8 @@ async function startAiCall(context, selectedAgentId) {
       "- Do not read the whole script as a monologue.",
       "- Ask one question at a time, then pause so the lead can interrupt or answer.",
       "- If the lead starts talking, stop immediately and respond to them.",
+      "- Never tell the lead this is a drip, campaign, funnel, CRM workflow, automation, sequence, generated message, bot, or AI system.",
+      "- Do not mention Drip Funnel Mastery or any internal product name.",
       "- Use the script as the conversation plan, not a word-for-word speech unless a line is short.",
       "",
       "Follow this script naturally. Adapt to objections but keep the script's intent intact:",
@@ -552,7 +558,7 @@ async function startAiCall(context, selectedAgentId) {
     retell_llm_dynamic_variables: {
       lead_name: context.lead.name,
       lead_company: context.lead.company,
-      campaign_name: context.campaign.name,
+      campaign_name: context.campaign.offer || context.campaign.goal || context.campaign.name,
       campaign_goal: context.campaign.goal,
       call_script: script,
       booking_url: calendar.bookingUrlFor(context.campaign) || ""
@@ -570,7 +576,7 @@ async function startAiCall(context, selectedAgentId) {
     payload.voicemail_message = String(vmTemplate)
       .replaceAll("{{lead.name}}", context.lead.name || "there")
       .replaceAll("{{lead.company}}", context.lead.company || "")
-      .replaceAll("{{campaign.name}}", context.campaign.name || "")
+      .replaceAll("{{campaign.name}}", context.campaign.offer || context.campaign.goal || "")
       .slice(0, 600);
   }
   const result = await httpJson("https://api.retellai.com/v2/create-phone-call", {

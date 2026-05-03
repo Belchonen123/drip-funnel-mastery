@@ -41,6 +41,31 @@ function has(value) {
   return Boolean(String(value || "").trim());
 }
 
+const LEAD_FACING_COPY_RULES = [
+  "Lead-facing copy must be based only on the operator prompt, audience, and offer.",
+  "Never tell the lead this is a drip, campaign, funnel, CRM workflow, automation, sequence, touch, operator console, generated message, bot, or AI system.",
+  "Do not use the placeholder {{campaign.name}} in SMS, email, or call scripts.",
+  "Use {{lead.name}} and {{lead.company}} only when they make the message more natural.",
+  "Use {{booking.url}} only when asking the lead to book a time.",
+  "For calls: write short, interruptible conversation guidance. One or two sentences, then one question. Do not write a long monologue.",
+  "For SMS: keep it concise and human. Include 'Reply STOP to opt out.' where appropriate.",
+  "For email: put the subject only in the subject key and make the body specific to the prompt."
+].join("\n");
+
+function leadSafeText(value) {
+  return String(value || "")
+    .replaceAll("{{campaign.name}}", "this")
+    .replace(/\bdrip\s+funnel\b/gi, "outreach")
+    .replace(/\bdrip\s+campaign\b/gi, "outreach")
+    .replace(/\bdrip\b/gi, "follow-up")
+    .replace(/\bcampaign\b/gi, "offer")
+    .replace(/\bfunnel\b/gi, "process")
+    .replace(/\bCRM\b/g, "our team")
+    .replace(/\bautomation\b/gi, "follow-up")
+    .replace(/\bsequence\b/gi, "follow-up")
+    .replace(/\btouch\b/gi, "message");
+}
+
 function splitEmailSubject(body, fallbackSubject = "") {
   const text = String(body || "").trim();
   const match = text.match(/^Subject:\s*(.+?)(?:\r?\n){1,2}([\s\S]*)$/i);
@@ -59,16 +84,16 @@ function normalizeAiCampaign(candidate, fallback) {
     .slice(0, 30)
     .map((step, index) => {
       const fallbackStep = fallback.steps[index % fallback.steps.length];
-      const body = clean(step.body, fallbackStep.body);
+      const body = leadSafeText(clean(step.body, fallbackStep.body));
       const cleanEmail = step.channel === "email" ? splitEmailSubject(body, step.subject || fallbackStep.subject || "") : { subject: "", body };
       return {
         channel: step.channel,
-        title: clean(step.title, `Touch ${index + 1}`),
+        title: leadSafeText(clean(step.title, `Step ${index + 1}`)),
         when: clean(step.when, `Day ${index + 1}`),
         delayMinutes: Number.isFinite(Number(step.delayMinutes)) ? Number(step.delayMinutes) : fallbackStep.delayMinutes,
-        subject: step.channel === "email" ? cleanEmail.subject : "",
+        subject: step.channel === "email" ? leadSafeText(cleanEmail.subject) : "",
         body: cleanEmail.body,
-        html: step.channel === "email" ? clean(step.html, fallbackStep.html || "") : ""
+        html: step.channel === "email" ? leadSafeText(clean(step.html, fallbackStep.html || "")) : ""
       };
     });
 
@@ -106,21 +131,22 @@ function tryJson(text) {
 
 async function buildWithClaude(description, audience, offer, fallback) {
   const prompt = [
-    "Create a production drip funnel campaign as strict JSON.",
+    "Create a production multi-channel outreach plan as strict JSON.",
     "Return ONLY a single JSON object. No markdown. No code fences. No commentary.",
     "The first character of your response must be { and the last character must be }.",
     "Do not include lead names, phone numbers, or email addresses.",
-    "Use the placeholders {{lead.name}}, {{lead.company}}, and {{campaign.name}} where personalization is needed.",
     "Return keys: name, goal, tone, summary, steps.",
     "The first wave must include a call, an SMS, and an email all with delayMinutes 0.",
     "The call script must ask for or confirm the lead email if missing.",
-    "After the immediate first wave, create a timed drip sequence with SMS and email follow-ups generated from the campaign direction.",
-    "steps must include coordinated call, sms, and email touches. Each step needs channel, title, when, delayMinutes, body. Email steps must also include subject and html.",
+    "After the immediate first wave, create timed SMS, email, and call follow-ups generated from the operator direction.",
+    "steps must include coordinated call, sms, and email actions. Each step needs channel, title, when, delayMinutes, body. Email steps must also include subject and html.",
     "For email steps: put the subject only in the subject key. Do not include a 'Subject:' line in body.",
-    "delayMinutes is the number of minutes after campaign launch when that touch should execute. Use 0 for every immediate first-wave touch.",
+    "delayMinutes is the number of minutes after launch when that action should execute. Use 0 for every immediate first-wave action.",
     "Generate at least 12 steps total (including the first-wave touches). You can generate up to 30 steps.",
     "",
-    `Campaign direction: ${clean(description, "General outbound campaign")}`,
+    LEAD_FACING_COPY_RULES,
+    "",
+    `Operator direction: ${clean(description, "General outbound outreach")}`,
     `Audience: ${clean(audience, "business prospects")}`,
     `Offer: ${clean(offer, "strategy call")}`
   ].join("\n");
@@ -157,16 +183,16 @@ async function rewriteActivityWithClaude({ channel, title, body, campaign, lead 
     ? "Return an email with subject, body, and html. html must be complete email-safe HTML using inline styles, a clear CTA, and placeholders like {{lead.name}}."
     : "Return plain text only in body. Do not use HTML.";
   const prompt = [
-    "Rewrite this drip-funnel activity as strict JSON.",
+    "Rewrite this outreach activity as strict JSON.",
     "Return keys: title, body, subject, html.",
     htmlInstruction,
     "Do not include real phone numbers or email addresses.",
-    "Keep placeholders {{lead.name}}, {{lead.company}}, and {{campaign.name}} where useful.",
+    LEAD_FACING_COPY_RULES,
     "",
     `Channel: ${channel}`,
     `Current title: ${title || ""}`,
     `Current body: ${body || ""}`,
-    `Campaign prompt: ${campaign && campaign.description ? campaign.description : campaign && campaign.summary ? campaign.summary : ""}`,
+    `Operator prompt: ${campaign && campaign.description ? campaign.description : campaign && campaign.summary ? campaign.summary : ""}`,
     `Audience: ${campaign && campaign.audience ? campaign.audience : ""}`,
     `Offer: ${campaign && campaign.offer ? campaign.offer : ""}`,
     `Lead context: ${lead ? `${lead.name || "Lead"} at ${lead.company || "Company"}` : "Generic lead"}`
@@ -191,10 +217,10 @@ async function rewriteActivityWithClaude({ channel, title, body, campaign, lead 
     throw error;
   }
   return {
-    title: clean(parsed.title, title || "Follow-up"),
-    body: clean(parsed.body, body || ""),
-    subject: clean(parsed.subject, ""),
-    html: channel === "email" ? clean(parsed.html, "") : ""
+    title: leadSafeText(clean(parsed.title, title || "Follow-up")),
+    body: leadSafeText(clean(parsed.body, body || "")),
+    subject: leadSafeText(clean(parsed.subject, "")),
+    html: channel === "email" ? leadSafeText(clean(parsed.html, "")) : ""
   };
 }
 
@@ -217,17 +243,17 @@ async function generateStepWithClaude({ channel, instruction, campaign }) {
   ].join("\n");
 
   const prompt = [
-    "Generate one drip-funnel step as strict JSON only.",
+    "Generate one outreach step as strict JSON only.",
     "Return ONLY a single JSON object. No markdown. No code fences. No commentary.",
     "The first character of your response must be { and the last character must be }.",
     htmlInstruction,
     compliance,
-    "You MUST align with the campaign direction, audience, and offer. Mention the offer explicitly.",
-    "Keep placeholders {{lead.name}}, {{lead.company}}, and {{campaign.name}} where useful.",
+    "You MUST align with the operator direction, audience, and offer. Mention the offer explicitly.",
+    LEAD_FACING_COPY_RULES,
     "",
     `Channel: ${channel}`,
     `Instruction: ${clean(instruction, "Write a strong follow-up")}`,
-    `Campaign direction: ${campaign && campaign.description ? campaign.description : ""}`,
+    `Operator direction: ${campaign && campaign.description ? campaign.description : ""}`,
     `Audience: ${campaign && campaign.audience ? campaign.audience : ""}`,
     `Offer: ${campaign && campaign.offer ? campaign.offer : ""}`
   ].join("\n");
@@ -259,10 +285,10 @@ async function generateStepWithClaude({ channel, instruction, campaign }) {
     throw error;
   }
   return {
-    title: clean(parsed.title, `${channel.toUpperCase()} touch`),
-    subject: channel === "email" ? clean(parsed.subject, "") : "",
-    body: clean(parsed.body, ""),
-    html: channel === "email" ? clean(parsed.html, "") : ""
+    title: leadSafeText(clean(parsed.title, `${channel.toUpperCase()} step`)),
+    subject: channel === "email" ? leadSafeText(clean(parsed.subject, "")) : "",
+    body: leadSafeText(clean(parsed.body, "")),
+    html: channel === "email" ? leadSafeText(clean(parsed.html, "")) : ""
   };
 }
 
@@ -273,23 +299,23 @@ async function buildCampaign(description, audience, offer) {
   const tone = inferTone(prompt);
   const goal = inferGoal(prompt);
   const nameSeed = prompt.split(/[.!?]/)[0].replace(/[^a-z0-9 ]/gi, "").trim();
-  const name = `${nameSeed || "Omni-touch"} Drip`;
+  const name = `${nameSeed || "Offer"} Outreach`;
 
-  const emailOne = `Subject: Following up on ${coreOffer}\n\nHi {{lead.name}}, thanks for taking a moment today. The main idea was helping ${targetAudience} ${goal} through ${coreOffer}. What is the best next step on your side?`;
-  const smsOne = `Hi {{lead.name}}, thanks for the quick chat. I can send details on ${coreOffer} and help you map out the next step.`;
-  const callScript = `You are a ${tone} AI appointment setter. Call {{lead.name}} from {{lead.company}}. Reference ${coreOffer}, ask for or confirm the best email address, ask one discovery question, handle objections briefly, and try to book the next step.`;
-  const emailTwo = `Subject: Should I close the loop?\n\nHi {{lead.name}}, I wanted to close the loop on ${coreOffer}. If ${goal} is still useful, I can help you prioritize the next move.`;
+  const emailOne = `Subject: Following up on ${coreOffer}\n\nHi {{lead.name}},\n\nThe reason I reached out is simple: ${coreOffer} may help ${targetAudience} ${goal}.\n\nIf this is relevant for {{lead.company}}, reply with the best next step and I will send the most useful details.\n\nUnsubscribe: reply STOP and I will close the loop.`;
+  const smsOne = `Hi {{lead.name}}, quick follow-up on ${coreOffer}. If ${goal} matters for {{lead.company}}, reply here and I will send the short version. Reply STOP to opt out.`;
+  const callScript = `Call {{lead.name}} with a short, natural opening about ${coreOffer}. Say the short version: it may help ${targetAudience} ${goal}. Ask one question, then pause: is this a priority right now, or should I send the details by email? If the lead interrupts, stop and answer directly. Keep every turn under two sentences.`;
+  const emailTwo = `Subject: Should I close the loop?\n\nHi {{lead.name}},\n\nI do not want to keep chasing if this is not useful. I reached out because ${coreOffer} may help {{lead.company}} ${goal}.\n\nShould I send the short version, or close this out for now?\n\nUnsubscribe: reply STOP and I will close the loop.`;
 
   const fallback = {
     name,
     goal,
     tone,
-    summary: `A coordinated drip for ${targetAudience} using email, SMS, and AI calls to ${goal}.`,
+    summary: `Coordinated call, SMS, and email outreach for ${targetAudience} to ${goal}.`,
     generatedBy: "rules",
     steps: [
       {
         channel: "call",
-        title: "Immediate AI discovery call",
+        title: "Immediate discovery call",
         when: "Launch wave - immediately",
         delayMinutes: 0,
         body: callScript
@@ -299,7 +325,7 @@ async function buildCampaign(description, audience, offer) {
         title: "Immediate SMS opener",
         when: "Launch wave - immediately",
         delayMinutes: 0,
-        body: `Hi {{lead.name}}, quick note before/after my call: ${coreOffer} may be useful if you want to ${goal}. I can send the short version here.`
+        body: `Hi {{lead.name}}, quick note: ${coreOffer} may be useful if you want to ${goal}. I can send the short version here. Reply STOP to opt out.`
       },
       {
         channel: "email",
@@ -307,19 +333,19 @@ async function buildCampaign(description, audience, offer) {
         when: "Launch wave - immediately",
         delayMinutes: 0,
         subject: `Quick note on ${coreOffer}`,
-        body: `Hi {{lead.name}},\n\nI am reaching out because ${coreOffer} may help ${targetAudience} ${goal}. I am also following up by phone and text so you can respond wherever is easiest.\n\nUnsubscribe: reply STOP and I will close the loop.`,
+        body: `Hi {{lead.name}},\n\nI am reaching out because ${coreOffer} may help ${targetAudience} ${goal}. If this is relevant for {{lead.company}}, reply with the best next step and I will send the useful details.\n\nUnsubscribe: reply STOP and I will close the loop.`,
         html: ""
       },
       {
         channel: "sms",
-        title: "Drip SMS follow-up",
+        title: "Short SMS follow-up",
         when: "Day 1 - 2 hours after launch",
         delayMinutes: 120,
         body: smsOne
       },
       {
         channel: "email",
-        title: "Drip email recap",
+        title: "Email recap",
         when: "Day 2 - morning",
         delayMinutes: 1440,
         subject: `Following up on ${coreOffer}`,
@@ -379,22 +405,22 @@ function buildCampaignFast(description, audience, offer, desiredSteps = 12) {
   const tone = inferTone(prompt);
   const goal = inferGoal(prompt);
   const nameSeed = prompt.split(/[.!?]/)[0].replace(/[^a-z0-9 ]/gi, "").trim();
-  const name = `${nameSeed || "Omni-touch"} Drip`;
+  const name = `${nameSeed || "Offer"} Outreach`;
 
   const steps = [];
   steps.push({
     channel: "call",
-    title: "Immediate AI discovery call",
+    title: "Immediate discovery call",
     when: "Launch wave - immediately",
     delayMinutes: 0,
-    body: `You are a ${tone} AI appointment setter. Call {{lead.name}} from {{lead.company}}. Reference ${coreOffer}, ask for or confirm the best email address, ask one discovery question, handle objections briefly, and try to book the next step.`
+    body: `Call {{lead.name}} with a short, natural opening about ${coreOffer}. Say the short version: it may help ${targetAudience} ${goal}. Ask one question, then pause: is this a priority right now, or should I send the details by email? If the lead interrupts, stop and answer directly. Keep every turn under two sentences.`
   });
   steps.push({
     channel: "sms",
     title: "Immediate SMS opener",
     when: "Launch wave - immediately",
     delayMinutes: 0,
-    body: `Hi {{lead.name}}, quick note before/after my call: ${coreOffer} may be useful if you want to ${goal}. Reply here and I will send the short version.`
+    body: `Hi {{lead.name}}, quick note: ${coreOffer} may be useful if you want to ${goal}. Reply here and I will send the short version. Reply STOP to opt out.`
   });
   steps.push({
     channel: "email",
@@ -402,13 +428,13 @@ function buildCampaignFast(description, audience, offer, desiredSteps = 12) {
     when: "Launch wave - immediately",
     delayMinutes: 0,
     subject: `Quick note on ${coreOffer}`,
-    body: `Hi {{lead.name}},\n\nI am reaching out because ${coreOffer} may help ${targetAudience} ${goal}. I am also following up by phone and text so you can respond wherever is easiest.\n\nUnsubscribe: reply STOP and I will close the loop.`,
+    body: `Hi {{lead.name}},\n\nI am reaching out because ${coreOffer} may help ${targetAudience} ${goal}. If this is relevant for {{lead.company}}, reply with the best next step and I will send the useful details.\n\nUnsubscribe: reply STOP and I will close the loop.`,
     html: ""
   });
 
   const schedule = [
-    { channel: "sms", delayMinutes: 120, when: "Day 1 - 2 hours after launch", title: "Drip SMS follow-up" },
-    { channel: "email", delayMinutes: 1440, when: "Day 2 - morning", title: "Drip email follow-up" },
+    { channel: "sms", delayMinutes: 120, when: "Day 1 - 2 hours after launch", title: "Short SMS follow-up" },
+    { channel: "email", delayMinutes: 1440, when: "Day 2 - morning", title: "Email follow-up" },
     { channel: "call", delayMinutes: 2880, when: "Day 3 - business hours", title: "Follow-up call" },
     { channel: "sms", delayMinutes: 4320, when: "Day 4 - morning", title: "Close-the-loop SMS" },
     { channel: "email", delayMinutes: 4320, when: "Day 4 - morning", title: "Close-the-loop email" },
@@ -427,7 +453,7 @@ function buildCampaignFast(description, audience, offer, desiredSteps = 12) {
       subject: item.channel === "email" ? emailSubjectFor(item.title, coreOffer) : "",
       body: item.channel === "email"
         ? emailBodyFor(item.title, { coreOffer, targetAudience, goal, prompt })
-        : `Hi {{lead.name}}, quick follow-up on ${coreOffer}. Reply here if you want to ${goal}.`,
+        : `Hi {{lead.name}}, quick follow-up on ${coreOffer}. Reply here if you want to ${goal}. Reply STOP to opt out.`,
       html: ""
     });
   }
@@ -436,7 +462,7 @@ function buildCampaignFast(description, audience, offer, desiredSteps = 12) {
     name,
     goal,
     tone,
-    summary: `A coordinated drip for ${targetAudience} using call, SMS, and email to ${goal}.`,
+    summary: `Coordinated call, SMS, and email outreach for ${targetAudience} to ${goal}.`,
     generatedBy: "planner",
     steps
   };
