@@ -1407,6 +1407,8 @@ button:active {
 
 .agent-resolution-panel {
   margin-top: 12px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .compact-head {
@@ -1417,6 +1419,30 @@ button:active {
 
 .compact-facts {
   grid-template-columns: 1fr;
+}
+
+.agent-resolution-card {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.agent-resolution-card .fact-grid {
+  min-width: 0;
+}
+
+.agent-resolution-card .fact-grid div {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.agent-resolution-card .fact-grid strong {
+  display: block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 0.82rem;
+  line-height: 1.35;
 }
 
 .csv-merge-panel {
