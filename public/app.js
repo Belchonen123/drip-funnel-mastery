@@ -379,10 +379,18 @@ function selectedRetellAgentId() {
   return String($("#retellAgent")?.value || "").trim();
 }
 
+function isPhoneDefaultAgent(agent) {
+  return Boolean(agent?.isPhoneDefault || agent?.isOutboundDefault);
+}
+
+function recommendedPromptAgent(agents = []) {
+  return agents.find((agent) => !isPhoneDefaultAgent(agent)) || agents[0] || null;
+}
+
 function requireRetellAgentForLiveCalls() {
   const agentId = selectedRetellAgentId();
   if (agentId) return agentId;
-  notify("Choose a specific Retell agent before launching. If this is left on phone-number default, Retell will use the default outbound agent configured in the Retell dashboard instead of the AI call agent for this prompt.", {
+  notify("Choose Generated from this prompt or a specific Retell agent before launching. The generated option uses a base Retell agent, then Mastery syncs this campaign's AI call script before each call so the phone-number dashboard default cannot take over.", {
     title: "Choose a Retell agent",
     type: "error"
   });
@@ -2795,8 +2803,18 @@ function chooseRetellAgent(agents = [], current = "") {
     const overlay = document.createElement("div");
     overlay.className = "dlg-overlay";
     const lastFocus = document.activeElement;
-    let selected = current || "";
-    const agentRows = agents.slice(0, 16).map((agent) => {
+    const promptAgent = recommendedPromptAgent(agents);
+    let selected = current || promptAgent?.id || "";
+    const promptAgentRow = promptAgent ? `
+      <button class="agent-choice agent-choice-generated ${String(promptAgent.id) === selected ? "is-selected" : ""}" type="button" data-agent-id="${escapeHtml(promptAgent.id)}" aria-pressed="${String(promptAgent.id) === selected ? "true" : "false"}">
+        <span>
+          <strong>Generated from this campaign prompt</strong>
+          <small>Uses ${escapeHtml(promptAgent.name || "a published Retell agent")} as the call engine, then syncs the campaign script before calls.</small>
+        </span>
+        <em>${String(promptAgent.id) === selected ? "Selected" : "Choose"}</em>
+      </button>
+    ` : "";
+    const agentRows = agents.filter((agent) => String(agent.id || "") !== String(promptAgent?.id || "")).slice(0, 16).map((agent) => {
       const idValue = String(agent.id || "");
       const name = agent.name || agent.status || "Retell agent";
       const isSelected = idValue === selected;
@@ -2813,8 +2831,9 @@ function chooseRetellAgent(agents = [], current = "") {
     overlay.innerHTML = `
       <div class="dlg-card agent-picker" role="dialog" aria-modal="true" aria-labelledby="agent-picker-title">
         <h3 id="agent-picker-title" class="dlg-title">Change Retell agent</h3>
-        <p class="dlg-message">Choose which Retell agent this campaign should use.</p>
+        <p class="dlg-message">Choose the prompt-generated caller or the base Retell agent this campaign should use.</p>
         <div class="agent-choice-list">
+          ${promptAgentRow}
           ${agentRows || `<div class="empty-state compact-empty"><span>No Retell agents loaded. Paste an agent ID below.</span></div>`}
         </div>
         <details class="manual-agent-entry">
@@ -2969,10 +2988,16 @@ async function loadAgents(options = {}) {
     $("#agentWrap").classList.remove("hidden");
     return;
   }
-  select.innerHTML = `<option value="">Choose a Retell agent for these AI calls</option>` + result.agents.map((agent) => (
-    `<option value="${escapeHtml(agent.id)}">${escapeHtml(agent.name)} (${escapeHtml(agent.status)})</option>`
+  const recommended = recommendedPromptAgent(result.agents);
+  const generatedOption = recommended?.id ? `
+    <option value="${escapeHtml(recommended.id)}">
+      Generated from this prompt - ${escapeHtml(recommended.name || "Retell agent")} base
+    </option>
+  ` : "";
+  const existingAgents = result.agents.filter((agent) => String(agent.id || "") !== String(recommended?.id || ""));
+  select.innerHTML = generatedOption + `<option value="">Choose an existing Retell agent instead</option>` + existingAgents.map((agent) => (
+    `<option value="${escapeHtml(agent.id)}">Use existing agent - ${escapeHtml(agent.name)} (${escapeHtml(agent.status)})</option>`
   )).join("");
-  const recommended = result.agents.find((agent) => !agent.isOutboundDefault) || result.agents[0];
   if (recommended?.id) select.value = recommended.id;
   $("#agentWrap").classList.remove("hidden");
 }
