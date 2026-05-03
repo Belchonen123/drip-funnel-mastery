@@ -220,6 +220,20 @@
         </div>
         <div class="panel" id="analyticsCard" style="margin-bottom:12px;"></div>
 
+        <!-- Inbox: hot replies + handoffs + callbacks-due needing human attention -->
+        <div class="panel inbox-panel" id="inboxPanel">
+          <div class="inbox-head">
+            <div>
+              <h3>Inbox <span class="inbox-count" id="inboxCount">0</span></h3>
+              <p class="setup-note">Leads waiting on a human reply, AI handoffs, and callbacks coming up.</p>
+            </div>
+            <button class="secondary mini" id="inboxRefresh" type="button">Refresh</button>
+          </div>
+          <div id="inboxList" class="inbox-list">
+            <div class="empty-state compact-empty"><strong>Inbox zero</strong><span>Nothing needs human attention right now.</span></div>
+          </div>
+        </div>
+
         <!-- Leads toolbar: search + filter chips + bulk action bar -->
         <div class="panel leads-panel">
           <div class="leads-toolbar">
@@ -361,6 +375,10 @@
         </div>
 
         <div class="lead-tab-panel is-active" data-leadpanel="history">
+          <div class="thread-actions">
+            <button type="button" class="secondary mini" id="leadDraftSms">💬 Draft SMS reply</button>
+            <button type="button" class="secondary mini" id="leadDraftEmail">✉ Draft email reply</button>
+          </div>
           <div id="leadHistoryThread" class="lead-thread">
             <div class="empty-state compact-empty"><strong>Loading…</strong></div>
           </div>
@@ -409,6 +427,33 @@
               <small>Update CRM record</small>
             </button>
           </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Reply drafter modal: 3 AI alternatives + edit + send -->
+    <div class="modal-backdrop hidden" id="drafterModal">
+      <div class="lead-modal-card drafter-card">
+        <div class="lead-modal-head">
+          <div>
+            <p class="eyebrow">Reply drafter</p>
+            <h2 id="drafterTitle">Draft a reply</h2>
+            <p class="setup-note" id="drafterSubtitle">Pick a draft, edit, and send.</p>
+          </div>
+          <button class="icon-button" type="button" id="drafterClose" title="Close">×</button>
+        </div>
+        <div class="drafter-body">
+          <div id="drafterDrafts" class="drafter-drafts">
+            <div class="empty-state compact-empty"><strong>Generating drafts…</strong></div>
+          </div>
+          <div class="drafter-compose">
+            <label id="drafterSubjectWrap" class="hidden">Subject<input id="drafterSubject"></label>
+            <label>Message<textarea id="drafterBody" rows="6" placeholder="Pick a draft above or type your own…"></textarea></label>
+            <div class="drafter-actions">
+              <button class="secondary" type="button" id="drafterRegenerate">Regenerate drafts</button>
+              <button class="launch" type="button" id="drafterSend"><span>Send reply</span></button>
+            </div>
+          </div>
         </div>
       </div>
     </div>

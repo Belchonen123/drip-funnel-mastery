@@ -18,6 +18,8 @@ const sse = require("./src/events");
 const aiResponder = require("./src/aiResponder");
 const enrichment = require("./src/enrichment");
 const aiEnrichment = require("./src/aiEnrichment");
+const { buildInbox } = require("./src/inbox");
+const { draftReplies } = require("./src/replyDrafter");
 const aiScoring = require("./src/aiScoring");
 const { recommend } = require("./src/recommendations");
 const { cleanInboundEmail } = require("./src/emailParse");
@@ -1973,6 +1975,75 @@ async function handleApi(req, res, url) {
         enriched: result.enriched,
         lead: leadSnapshot(lead)
       });
+    });
+  }
+  if (req.method === "GET" && url.pathname === "/api/inbox") {
+    const db = await readDb();
+    return json(res, 200, { items: buildInbox(db) });
+  }
+  if (req.method === "POST" && url.pathname.match(/^\/api\/leads\/[^/]+\/draft-reply$/)) {
+    const leadId = decodeURIComponent(url.pathname.split("/")[3]);
+    const payload = await body(req);
+    const channel = payload && payload.channel === "email" ? "email" : "sms";
+    const db = await readDb();
+    const lead = db.leads.find((l) => l.id === leadId);
+    if (!lead) return json(res, 404, { error: "Lead not found" });
+    const campaign = (db.campaigns || []).find((c) => c.id === payload.campaignId)
+      || (db.activities || []).filter((a) => a.leadId === leadId && a.campaignId)
+        .map((a) => (db.campaigns || []).find((c) => c.id === a.campaignId))
+        .find(Boolean) || null;
+    const result = await draftReplies({
+      db, lead, campaign, channel,
+      replyToText: String(payload.replyToText || "").slice(0, 2000),
+      inboundSubject: String(payload.inboundSubject || "").slice(0, 200)
+    });
+    return json(res, 200, result);
+  }
+  if (req.method === "POST" && url.pathname.match(/^\/api\/leads\/[^/]+\/reply$/)) {
+    // Manual outbound from a sales rep through the app. Logs as an
+    // activity so the conversation thread (and AI responder context)
+    // sees it.
+    const leadId = decodeURIComponent(url.pathname.split("/")[3]);
+    const payload = await body(req);
+    const channel = payload && payload.channel === "email" ? "email" : "sms";
+    const messageBody = String(payload.body || "").trim();
+    const subject = String(payload.subject || "").slice(0, 200);
+    if (!messageBody) return json(res, 400, { error: "body is required" });
+    return await withDbLock("manual-reply", async () => {
+      const db = await readDb();
+      const lead = db.leads.find((l) => l.id === leadId);
+      if (!lead) return json(res, 404, { error: "Lead not found" });
+      if (lead.optedOut) return json(res, 409, { error: "Lead is opted out" });
+      const campaign = { name: "Manual reply", goal: "", tone: "" };
+      const step = { channel, body: messageBody, subject, title: "Manual reply" };
+      let result;
+      try {
+        result = channel === "sms"
+          ? await sendSms({ campaign, lead, step })
+          : await sendEmail({ campaign, lead, step });
+      } catch (error) {
+        return json(res, 502, { error: `Send failed: ${error.message}` });
+      }
+      const now = new Date().toISOString();
+      db.activities.unshift({
+        id: id("act"),
+        campaignId: null,
+        leadId: lead.id,
+        channel,
+        title: "Manual reply",
+        body: messageBody,
+        subject: subject || undefined,
+        scheduledFor: "manual",
+        status: result.status || "sent",
+        provider: result.provider || (channel === "sms" ? "twilio" : "resend"),
+        providerId: result.id || null,
+        detail: result.detail || "Sent by operator",
+        createdAt: now
+      });
+      lead.lastTouch = now;
+      await writeDbAndSync(db);
+      sse.broadcast("lead.manual_reply", { leadId: lead.id, channel });
+      return json(res, 200, { ok: true, status: result.status, providerId: result.id });
     });
   }
   if (req.method === "POST" && url.pathname === "/api/leads/enrich-all") {

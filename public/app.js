@@ -960,9 +960,174 @@ function renderCrm(db) {
   applyLeadFilters();
   updateBulkBar();
   loadAnalytics();
+  loadInbox();
 
   $("#activityFeed").innerHTML = (db.activities || []).slice(0, 40).map(activityMarkup).join("") || `<p>No activity yet.</p>`;
   bindActivityClicks();
+}
+
+// ============================================================
+// Inbox: leads that need a human
+// ============================================================
+async function loadInbox() {
+  try {
+    const r = await api("/api/inbox", { skipAuthPrompt: true });
+    renderInbox(r.items || []);
+  } catch { /* best-effort */ }
+}
+
+function inboxKindMeta(kind) {
+  switch (kind) {
+    case "ai_handoff":   return { icon: "❓", label: "AI handoff",   color: "#7c3aed" };
+    case "callback_due": return { icon: "📞", label: "Callback",     color: "#0e7490" };
+    case "interested":   return { icon: "🔥", label: "Hot reply",    color: "#c2410c" };
+    case "hot_aging":    return { icon: "⏳", label: "Hot aging",    color: "#a16207" };
+    case "unanswered":   return { icon: "⌛", label: "Unanswered",   color: "#475569" };
+    default:             return { icon: "•", label: kind || "Item",  color: "#64748b" };
+  }
+}
+
+function renderInbox(items) {
+  const list = $("#inboxList");
+  const count = $("#inboxCount");
+  if (!list || !count) return;
+  count.textContent = items.length;
+  if (!items.length) {
+    list.innerHTML = `<div class="empty-state compact-empty"><strong>Inbox zero</strong><span>Nothing needs human attention right now.</span></div>`;
+    return;
+  }
+  list.innerHTML = items.slice(0, 20).map((it) => {
+    const meta = inboxKindMeta(it.kind);
+    return `
+      <div class="inbox-row" data-lead-id="${escapeHtml(it.leadId)}" tabindex="0" title="Open lead">
+        <span class="inbox-kind" style="color:${meta.color};border-color:${meta.color}33;">${meta.icon} ${meta.label}</span>
+        <div class="inbox-body">
+          <div class="inbox-name">${escapeHtml(it.leadName || "(no name)")}${it.leadCompany ? ` · <span class="muted">${escapeHtml(it.leadCompany)}</span>` : ""}</div>
+          <div class="inbox-reason">${escapeHtml(it.reason || "")}</div>
+        </div>
+        <span class="inbox-time muted">${escapeHtml(relativeTime(it.at))}</span>
+      </div>
+    `;
+  }).join("");
+  document.querySelectorAll("#inboxList .inbox-row[data-lead-id]").forEach((row) => {
+    row.addEventListener("click", () => openLeadEditor(row.dataset.leadId));
+    row.addEventListener("keydown", (e) => { if (e.key === "Enter") openLeadEditor(row.dataset.leadId); });
+  });
+}
+
+// ============================================================
+// Reply drafter modal
+// ============================================================
+const _drafterCtx = { leadId: null, channel: "sms", inbound: null };
+
+async function openDrafter(leadId, channel) {
+  _drafterCtx.leadId = leadId;
+  _drafterCtx.channel = channel;
+  // Find the most recent inbound from the lead's thread for context.
+  // (Stays optional — Claude works with empty replyToText too.)
+  let inbound = null;
+  try {
+    const t = await api(`/api/leads/${encodeURIComponent(leadId)}/thread`, { skipAuthPrompt: true });
+    inbound = (t.thread || []).reverse().find((e) => e.direction === "lead") || null;
+  } catch { /* ignore */ }
+  _drafterCtx.inbound = inbound;
+  $("#drafterTitle").textContent = `Draft ${channel.toUpperCase()} reply`;
+  $("#drafterSubtitle").textContent = inbound ? `Replying to: "${(inbound.body || "").slice(0, 100)}…"` : "Drafting a fresh outbound message.";
+  $("#drafterSubjectWrap").classList.toggle("hidden", channel !== "email");
+  $("#drafterSubject").value = inbound && inbound.subject ? `Re: ${inbound.subject.replace(/^(re|fwd?):\s*/i, "")}` : "";
+  $("#drafterBody").value = "";
+  $("#drafterDrafts").innerHTML = `<div class="empty-state compact-empty"><strong>Generating drafts…</strong></div>`;
+  $("#drafterModal").classList.remove("hidden");
+  await loadDrafts();
+}
+
+async function loadDrafts() {
+  try {
+    const r = await api(`/api/leads/${encodeURIComponent(_drafterCtx.leadId)}/draft-reply`, {
+      method: "POST",
+      body: JSON.stringify({
+        channel: _drafterCtx.channel,
+        replyToText: _drafterCtx.inbound ? _drafterCtx.inbound.body : "",
+        inboundSubject: _drafterCtx.inbound ? _drafterCtx.inbound.subject : ""
+      })
+    });
+    if (!r.ok) {
+      $("#drafterDrafts").innerHTML = `<div class="empty-state compact-empty"><strong>Couldn't draft</strong><span>${escapeHtml(r.reason || "No drafts returned.")}</span></div>`;
+      return;
+    }
+    renderDrafts(r.drafts || []);
+  } catch (error) {
+    $("#drafterDrafts").innerHTML = `<div class="empty-state compact-empty"><strong>Drafter error</strong><span>${escapeHtml(error.message)}</span></div>`;
+  }
+}
+
+function renderDrafts(drafts) {
+  $("#drafterDrafts").innerHTML = drafts.map((d, i) => `
+    <div class="drafter-draft" data-draft-idx="${i}">
+      <div class="drafter-draft-head">
+        <span class="drafter-angle">${escapeHtml(d.label)}</span>
+        <button class="secondary mini" type="button" data-use-draft="${i}">Use this</button>
+      </div>
+      ${d.subject ? `<div class="drafter-draft-subject"><strong>Subject:</strong> ${escapeHtml(d.subject)}</div>` : ""}
+      <div class="drafter-draft-body">${escapeHtml(d.body)}</div>
+    </div>
+  `).join("");
+  document.querySelectorAll("[data-use-draft]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const idx = Number(btn.dataset.useDraft);
+      const d = drafts[idx];
+      if (!d) return;
+      $("#drafterBody").value = d.body || "";
+      if (d.subject) $("#drafterSubject").value = d.subject;
+    });
+  });
+}
+
+function bindDrafter() {
+  $("#drafterClose").addEventListener("click", () => $("#drafterModal").classList.add("hidden"));
+  $("#drafterModal").addEventListener("click", (e) => {
+    if (e.target.id === "drafterModal") $("#drafterModal").classList.add("hidden");
+  });
+  $("#drafterRegenerate").addEventListener("click", loadDrafts);
+  $("#drafterSend").addEventListener("click", async () => {
+    const body = $("#drafterBody").value.trim();
+    if (!body) { notify("Type or pick a draft first.", { type: "error" }); return; }
+    const sendBtn = $("#drafterSend");
+    sendBtn.disabled = true;
+    sendBtn.querySelector("span").textContent = "Sending…";
+    try {
+      const r = await api(`/api/leads/${encodeURIComponent(_drafterCtx.leadId)}/reply`, {
+        method: "POST",
+        body: JSON.stringify({
+          channel: _drafterCtx.channel,
+          body,
+          subject: _drafterCtx.channel === "email" ? $("#drafterSubject").value.trim() : ""
+        })
+      });
+      if (r.ok) {
+        toast(`Reply sent (${r.status || "ok"})`, "success");
+        $("#drafterModal").classList.add("hidden");
+        await refreshCrm({ skipAuthPrompt: true });
+        if (_activeLeadId) openLeadEditor(_activeLeadId);
+      } else {
+        notify("Send failed.", { type: "error" });
+      }
+    } catch (error) {
+      notify(error.message, { type: "error" });
+    } finally {
+      sendBtn.disabled = false;
+      sendBtn.querySelector("span").textContent = "Send reply";
+    }
+  });
+  // From the lead modal History tab buttons.
+  const sms = $("#leadDraftSms");
+  if (sms) sms.addEventListener("click", () => { if (_activeLeadId) openDrafter(_activeLeadId, "sms"); });
+  const em = $("#leadDraftEmail");
+  if (em) em.addEventListener("click", () => { if (_activeLeadId) openDrafter(_activeLeadId, "email"); });
+  // Inbox refresh button.
+  const refreshBtn = $("#inboxRefresh");
+  if (refreshBtn) refreshBtn.addEventListener("click", loadInbox);
 }
 
 // Backwards-compat shim. The legacy dashboard renderer wrote cards into
@@ -1632,6 +1797,7 @@ async function boot() {
   addLead();
   bindLeadsToolbar();
   bindLeadModalTabs();
+  bindDrafter();
   const health = await api("/api/health");
   renderStatus(health.status);
   await Promise.allSettled([
