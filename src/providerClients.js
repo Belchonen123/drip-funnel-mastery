@@ -164,7 +164,7 @@ function isRetellLlmAgent(agent) {
 function buildGeneratedCallerPrompt() {
   return [
     "You are the generated AI caller for Drip Funnel Mastery.",
-    "Your only job is to run the exact campaign-specific call below in a natural voice.",
+    "Your job is to run the campaign-specific call below in short, natural turns.",
     "",
     "Current lead:",
     "- Name: {{lead_name}}",
@@ -181,10 +181,26 @@ function buildGeneratedCallerPrompt() {
     "- The campaign call script is the source of truth for this call.",
     "- Do not use any old Retell dashboard script, inbound intake script, or unrelated company script.",
     "- Do not mention Alegria Home Care, home care, or inbound intake unless those words appear in the campaign call script.",
-    "- Start the call with the script's opening idea, then adapt naturally to the lead's response.",
+    "- Do not read the full script as a monologue. Use it as the plan for the conversation.",
+    "- Keep each speaking turn to 1 or 2 short sentences, then pause.",
+    "- Ask one question at a time and wait for the lead.",
+    "- If the lead interrupts, stop immediately and respond to what they said.",
+    "- Start with a brief opening, then adapt naturally to the lead's response.",
     "- Keep the call concise, conversational, and focused on booking or confirming the next useful step.",
     "- If the lead asks not to be contacted again, politely acknowledge and end the call."
   ].join("\n");
+}
+
+function generatedCallerTuning() {
+  return {
+    responsiveness: Number(process.env.RETELL_GENERATED_RESPONSIVENESS || 0.85),
+    interruption_sensitivity: Number(process.env.RETELL_GENERATED_INTERRUPTION_SENSITIVITY || 0.95),
+    enable_dynamic_responsiveness: true,
+    enable_backchannel: false,
+    reminder_trigger_ms: Number(process.env.RETELL_GENERATED_REMINDER_TRIGGER_MS || 15000),
+    reminder_max_count: Number(process.env.RETELL_GENERATED_REMINDER_MAX_COUNT || 1),
+    max_call_duration_ms: Number(process.env.RETELL_GENERATED_MAX_CALL_DURATION_MS || 300000)
+  };
 }
 
 function generatedAgentName(campaign) {
@@ -235,7 +251,26 @@ function generatedAgentBody(baseAgent, llmId, campaign) {
       body[key] = baseAgent[key];
     }
   }
-  return body;
+  return { ...body, ...generatedCallerTuning() };
+}
+
+async function tuneGeneratedRetellAgent(agentId) {
+  if (!has(process.env.RETELL_API_KEY)) return { ok: false, detail: "Missing RETELL_API_KEY." };
+  if (!agentId) return { ok: false, detail: "agentId is required." };
+  const patchResp = await httpJson(`https://api.retellai.com/update-agent/${encodeURIComponent(agentId)}`, {
+    method: "PATCH",
+    headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` },
+    body: generatedCallerTuning(),
+    timeoutMs: 10000
+  });
+  if (!patchResp.ok) return { ok: false, detail: `update-agent tuning failed: ${failureDetail(patchResp.json)}` };
+  const publishResp = await httpJson(`https://api.retellai.com/publish-agent/${encodeURIComponent(agentId)}`, {
+    headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` },
+    body: {},
+    timeoutMs: 10000
+  });
+  if (!publishResp.ok) return { ok: false, detail: `publish-agent tuning failed: ${failureDetail(publishResp.json)}` };
+  return { ok: true, detail: "Generated Retell caller tuning updated." };
 }
 
 async function createGeneratedRetellAgent(baseAgentId, campaign) {
@@ -400,7 +435,8 @@ async function startAiCall(context, selectedAgentId) {
     if (cachedGenerated && String(context.campaign.retellBaseAgentId || "") === requestedAgentId) {
       agentId = cachedGenerated;
       agentSource = "campaign-generated";
-      agentResolveNote = ` Generated prompt caller reused from campaign: ${agentId}.`;
+      const tuning = await tuneGeneratedRetellAgent(agentId);
+      agentResolveNote = ` Generated prompt caller reused from campaign: ${agentId}.${tuning.ok ? " Short-turn tuning synced." : ` Tuning sync skipped: ${tuning.detail}.`}`;
     } else {
       const selected = await getRetellAgent(requestedAgentId);
       if (!selected.ok) {
@@ -452,6 +488,13 @@ async function startAiCall(context, selectedAgentId) {
       `You are calling ${context.lead.name || "the lead"}${context.lead.company ? ` from ${context.lead.company}` : ""} on behalf of ${context.campaign.name || "this campaign"}.`,
       context.campaign.goal ? `Goal: ${context.campaign.goal}.` : "",
       context.campaign.tone ? `Tone: ${context.campaign.tone}.` : "",
+      "",
+      "Call behavior:",
+      "- Keep every speaking turn to 1 or 2 short sentences.",
+      "- Do not read the whole script as a monologue.",
+      "- Ask one question at a time, then pause so the lead can interrupt or answer.",
+      "- If the lead starts talking, stop immediately and respond to them.",
+      "- Use the script as the conversation plan, not a word-for-word speech unless a line is short.",
       "",
       "Follow this script naturally. Adapt to objections but keep the script's intent intact:",
       script

@@ -31,6 +31,8 @@ describe("generated Retell caller prompt", () => {
     expect(prompt).toContain("{{call_script}}");
     expect(prompt).toContain("source of truth");
     expect(prompt).toContain("Do not use any old Retell dashboard script");
+    expect(prompt).toContain("1 or 2 short sentences");
+    expect(prompt).toContain("If the lead interrupts, stop immediately");
   });
 
   it("detects LLM-backed vs conversation-flow agents", () => {
