@@ -2513,6 +2513,166 @@ function showView(view) {
   });
 }
 
+// --- First-run onboarding ----------------------------------------------------
+const ONBOARDING_KEY = "dfm:onboarded:v1";
+let onboarding = { open: false, step: 0 };
+
+function checklistItem({ title, detail, ok, actionLabel }) {
+  const badgeClass = ok ? "ok" : "blocked";
+  const badgeText = ok ? "Ready" : (actionLabel || "Needs setup");
+  return `<div class="onboarding-check">
+    <div>
+      <strong>${escapeHtml(title)}</strong>
+      <small>${escapeHtml(detail || "")}</small>
+    </div>
+    <span class="onboarding-badge ${badgeClass}">${escapeHtml(badgeText)}</span>
+  </div>`;
+}
+
+function onboardingSteps() {
+  const status = state.latestProviderStatus || {};
+  const providerReady = (k) => Boolean(status[k] && status[k].ready);
+  const briefOk = () => {
+    const d = String($("#description")?.value || "").trim();
+    const a = String($("#audience")?.value || "").trim();
+    const o = String($("#offer")?.value || "").trim();
+    return d.length >= 10 && a.length >= 2 && o.length >= 2;
+  };
+  const leadsOk = () => {
+    try {
+      const leads = collectLeads();
+      return leads.some((l) => (l.phone && String(l.phone).trim()) || (l.email && String(l.email).trim()));
+    } catch {
+      return false;
+    }
+  };
+  return [
+    {
+      title: "Connect live channels",
+      help: "Add your provider keys so the system can call, text, and email.",
+      view: "settings",
+      checklist: () => ([
+        { title: "Email", detail: "Resend configured", ok: providerReady("email"), actionLabel: "Add key" },
+        { title: "SMS", detail: "Telnyx or Twilio configured", ok: providerReady("sms"), actionLabel: "Add key" },
+        { title: "Calls", detail: "Retell configured", ok: providerReady("calls"), actionLabel: "Add key" },
+        { title: "AI", detail: "Claude configured (used for generation)", ok: providerReady("ai"), actionLabel: "Add key" }
+      ]),
+      canNext: () => providerReady("ai") && (providerReady("calls") || providerReady("sms") || providerReady("email")),
+      nextHint: "Connect at least AI + one delivery channel to continue."
+    },
+    {
+      title: "Write a campaign brief",
+      help: "Describe the campaign once. We use this to generate the plan and copy.",
+      view: "builder",
+      checklist: () => ([
+        { title: "Campaign direction", detail: "What are you selling / why?", ok: String($("#description")?.value || "").trim().length >= 10, actionLabel: "Add direction" },
+        { title: "Audience", detail: "Who is this for?", ok: String($("#audience")?.value || "").trim().length >= 2, actionLabel: "Add audience" },
+        { title: "Offer", detail: "What’s the next step / incentive?", ok: String($("#offer")?.value || "").trim().length >= 2, actionLabel: "Add offer" }
+      ]),
+      canNext: () => briefOk(),
+      nextHint: "Add direction, audience, and offer to continue."
+    },
+    {
+      title: "Add leads",
+      help: "Import a CSV or add one test lead. Nothing sends until you launch.",
+      view: "builder",
+      checklist: () => ([
+        { title: "At least one contact", detail: "Phone or email required", ok: leadsOk(), actionLabel: "Add lead" }
+      ]),
+      canNext: () => leadsOk(),
+      nextHint: "Add at least one lead with a phone or email."
+    },
+    {
+      title: "Generate, review, launch",
+      help: "Generate the plan, then launch the immediate wave (call + SMS + email), then drip continues.",
+      view: "builder",
+      checklist: () => ([
+        { title: "Generate plan", detail: "Creates your touch map", ok: Boolean(state.lastCampaign && state.planSteps && state.planSteps.length), actionLabel: "Generate" },
+        { title: "Launch", detail: "Starts the first wave", ok: false, actionLabel: "Launch" }
+      ]),
+      canNext: () => true,
+      nextHint: ""
+    }
+  ];
+}
+
+function renderOnboarding() {
+  const modal = $("#onboardingModal");
+  if (!modal) return;
+  const steps = onboardingSteps();
+  const step = steps[Math.max(0, Math.min(onboarding.step, steps.length - 1))];
+
+  $("#onboardingStepMeta").textContent = `Step ${onboarding.step + 1} of ${steps.length}`;
+  $("#onboardingStepTitle").textContent = step.title;
+  $("#onboardingStepHelp").textContent = step.help;
+
+  const rail = $("#onboardingStepRail");
+  if (rail) {
+    rail.querySelectorAll(".onboarding-pill").forEach((pill, idx) => {
+      pill.classList.toggle("is-active", idx === onboarding.step);
+    });
+  }
+
+  const list = $("#onboardingChecklist");
+  if (list) {
+    const items = step.checklist().map((item) => checklistItem(item)).join("");
+    list.innerHTML = items;
+  }
+
+  $("#onboardingBack").disabled = onboarding.step === 0;
+  $("#onboardingNext").querySelector("span").textContent = onboarding.step === steps.length - 1 ? "Done" : "Next";
+
+  showView(step.view);
+}
+
+function openOnboarding(stepIndex = 0) {
+  const modal = $("#onboardingModal");
+  if (!modal) return;
+  onboarding = { open: true, step: stepIndex };
+  modal.classList.remove("hidden");
+  renderOnboarding();
+}
+
+function closeOnboarding(markDone = false) {
+  const modal = $("#onboardingModal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  onboarding.open = false;
+  if (markDone) {
+    try { window.localStorage.setItem(ONBOARDING_KEY, "1"); } catch { /* ignore */ }
+  }
+}
+
+function initOnboarding() {
+  const modal = $("#onboardingModal");
+  if (!modal) return;
+  $("#onboardingClose")?.addEventListener("click", () => closeOnboarding(false));
+  $("#onboardingSkip")?.addEventListener("click", () => closeOnboarding(true));
+  $("#onboardingBack")?.addEventListener("click", () => { onboarding.step = Math.max(0, onboarding.step - 1); renderOnboarding(); });
+  $("#onboardingNext")?.addEventListener("click", () => {
+    const steps = onboardingSteps();
+    const step = steps[onboarding.step];
+    if (onboarding.step < steps.length - 1) {
+      if (!step.canNext()) {
+        notify(step.nextHint || "Complete this step to continue.", { type: "error" });
+        return;
+      }
+      onboarding.step += 1;
+      renderOnboarding();
+      return;
+    }
+    closeOnboarding(true);
+    toast("You're ready. Generate a plan, review it, then launch.", "success");
+  });
+
+  let done = false;
+  try { done = window.localStorage.getItem(ONBOARDING_KEY) === "1"; } catch { done = false; }
+  if (!done) {
+    // Slight delay so initial render + status pills are visible.
+    window.setTimeout(() => openOnboarding(0), 350);
+  }
+}
+
 function setCommandHeaderCollapsed(collapsed) {
   const header = document.querySelector(".command-header");
   const button = $("#toggleCommandHeader");
@@ -3219,6 +3379,7 @@ function connectLiveUpdates() {
 
 async function boot() {
   initNav();
+  initOnboarding();
   addLead();
   const health = await api("/api/health");
   renderStatus(health.status);

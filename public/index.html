@@ -657,6 +657,37 @@
       </form>
     </div>
 
+    <div class="modal-backdrop hidden" id="onboardingModal" role="dialog" aria-modal="true" aria-labelledby="onboardingTitle">
+      <div class="dlg-card onboarding-card">
+        <div class="dlg-head">
+          <div>
+            <p class="eyebrow" id="onboardingKicker">Getting started</p>
+            <h2 id="onboardingTitle">Set up your first drip</h2>
+            <p class="setup-note" id="onboardingStepMeta">Step 1 of 4</p>
+          </div>
+          <button class="icon-button" type="button" id="onboardingClose" title="Close">x</button>
+        </div>
+        <div class="dlg-body">
+          <div class="onboarding-steps" id="onboardingStepRail">
+            <span class="onboarding-pill is-active">Connect</span>
+            <span class="onboarding-pill">Brief</span>
+            <span class="onboarding-pill">Leads</span>
+            <span class="onboarding-pill">Launch</span>
+          </div>
+          <div class="onboarding-content">
+            <h3 id="onboardingStepTitle">Connect live channels</h3>
+            <p class="setup-note" id="onboardingStepHelp">Add your provider keys so the system can call, text, and email.</p>
+            <div class="onboarding-checklist" id="onboardingChecklist"></div>
+          </div>
+        </div>
+        <div class="dlg-actions">
+          <button class="secondary" type="button" id="onboardingBack">Back</button>
+          <button class="secondary" type="button" id="onboardingSkip">Skip setup</button>
+          <button class="launch" type="button" id="onboardingNext"><span>Next</span></button>
+        </div>
+      </div>
+    </div>
+
     <script src="/app.js"></script>
   </body>
 </html>

@@ -1830,6 +1830,77 @@ button:active {
   padding: 18px;
 }
 
+/* First-run onboarding */
+.onboarding-card {
+  width: min(680px, 100%);
+}
+
+.onboarding-steps {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.onboarding-pill {
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(20, 24, 32, 0.12);
+  background: rgba(248, 250, 252, 0.9);
+  font-size: 12px;
+  font-weight: 650;
+  color: rgba(20, 24, 32, 0.65);
+}
+
+.onboarding-pill.is-active {
+  border-color: rgba(63, 97, 252, 0.32);
+  background: rgba(63, 97, 252, 0.10);
+  color: rgba(35, 55, 150, 0.95);
+}
+
+.onboarding-checklist {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.onboarding-check {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(20, 24, 32, 0.10);
+  border-radius: 12px;
+  background: #fff;
+}
+
+.onboarding-check strong { font-size: 13px; }
+.onboarding-check small { display: block; margin-top: 2px; color: rgba(20, 24, 32, 0.60); font-size: 12px; }
+
+.onboarding-badge {
+  border-radius: 999px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid rgba(20, 24, 32, 0.12);
+  background: rgba(248, 250, 252, 0.9);
+  color: rgba(20, 24, 32, 0.65);
+  white-space: nowrap;
+}
+
+.onboarding-badge.ok {
+  border-color: rgba(31, 138, 98, 0.26);
+  background: rgba(31, 138, 98, 0.10);
+  color: rgba(17, 88, 62, 0.95);
+}
+
+.onboarding-badge.blocked {
+  border-color: rgba(201, 79, 61, 0.26);
+  background: rgba(201, 79, 61, 0.10);
+  color: rgba(140, 40, 28, 0.95);
+}
+
 .activity-editor {
   width: min(1040px, 100%);
   max-height: calc(100vh - 36px);
