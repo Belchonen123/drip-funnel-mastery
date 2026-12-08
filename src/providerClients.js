@@ -233,6 +233,95 @@ function generatedAgentName(campaign) {
   return `Drip Generated Caller - ${raw}`.slice(0, 80);
 }
 
+function retellHeaders() {
+  return { authorization: `Bearer ${process.env.RETELL_API_KEY}` };
+}
+
+const RETELL_LIST_LIMIT = 1000;
+const RETELL_MAX_LIST_PAGES = 20;
+
+function retellListUrl(pathname, paginationKey) {
+  const url = new URL(`https://api.retellai.com${pathname}`);
+  url.searchParams.set("limit", String(RETELL_LIST_LIMIT));
+  if (paginationKey) url.searchParams.set("pagination_key", paginationKey);
+  return url.toString();
+}
+
+function pageItemsFrom(json) {
+  if (Array.isArray(json)) return json;
+  if (json && Array.isArray(json.items)) return json.items;
+  if (json && Array.isArray(json.agents)) return json.agents;
+  return [];
+}
+
+/**
+ * Walk a paginated Retell list. limit and pagination_key stay on the query
+ * string; filter_criteria stays in the JSON body. Callers receive every page's
+ * items, not just the first page.
+ */
+async function retellListAll(pathname, body) {
+  const items = [];
+  let paginationKey = "";
+  let lastJson = {};
+  for (let page = 0; page < RETELL_MAX_LIST_PAGES; page += 1) {
+    const result = await httpJson(retellListUrl(pathname, paginationKey), {
+      method: "POST",
+      headers: retellHeaders(),
+      body: body === undefined ? {} : body
+    });
+    lastJson = result.json && typeof result.json === "object" ? result.json : {};
+    if (!result.ok) return { ok: false, items: [], json: lastJson, truncated: false };
+    const pageItems = pageItemsFrom(lastJson);
+    items.push(...pageItems);
+    const nextKey = !Array.isArray(lastJson) && lastJson.has_more
+      ? String(lastJson.pagination_key || "").trim()
+      : "";
+    if (!nextKey || nextKey === paginationKey || pageItems.length === 0) {
+      const stalled = Boolean(!Array.isArray(lastJson) && lastJson.has_more);
+      return { ok: true, items, json: lastJson, truncated: stalled };
+    }
+    paginationKey = nextKey;
+  }
+  return {
+    ok: true,
+    items,
+    json: lastJson,
+    truncated: Boolean(!Array.isArray(lastJson) && lastJson.has_more)
+  };
+}
+
+function agentVersionNumber(agent) {
+  if (!agent || typeof agent !== "object") return null;
+  const raw = agent.version ?? agent.agent_version;
+  if (raw === undefined || raw === null || raw === "") return null;
+  const version = Number(raw);
+  return Number.isInteger(version) && version >= 0 ? version : null;
+}
+
+async function resolveAgentVersion(agentId, agent) {
+  const direct = agentVersionNumber(agent);
+  if (direct !== null) return { ok: true, version: direct };
+  const current = await getRetellAgent(agentId);
+  if (!current.ok) return current;
+  const version = agentVersionNumber(current.agent);
+  if (version === null) return { ok: false, detail: "Retell did not return an agent version to publish." };
+  return { ok: true, version };
+}
+
+async function publishRetellAgentVersion(agentId, version) {
+  const numeric = Number(version);
+  if (!Number.isInteger(numeric) || numeric < 0) {
+    return { ok: false, detail: "publish-agent-version requires a numeric version." };
+  }
+  const publishResp = await httpJson(`https://api.retellai.com/publish-agent-version/${encodeURIComponent(agentId)}`, {
+    headers: retellHeaders(),
+    body: { version: numeric },
+    timeoutMs: 10000
+  });
+  if (!publishResp.ok) return { ok: false, detail: failureDetail(publishResp.json) };
+  return { ok: true, detail: "Agent version published." };
+}
+
 async function getRetellAgent(agentId) {
   if (!has(process.env.RETELL_API_KEY)) return { ok: false, detail: "Missing RETELL_API_KEY." };
   if (!agentId) return { ok: false, detail: "agentId is required." };
@@ -289,12 +378,10 @@ async function tuneGeneratedRetellAgent(agentId) {
     timeoutMs: 10000
   });
   if (!patchResp.ok) return { ok: false, detail: `update-agent tuning failed: ${failureDetail(patchResp.json)}` };
-  const publishResp = await httpJson(`https://api.retellai.com/publish-agent/${encodeURIComponent(agentId)}`, {
-    headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` },
-    body: {},
-    timeoutMs: 10000
-  });
-  if (!publishResp.ok) return { ok: false, detail: `publish-agent tuning failed: ${failureDetail(publishResp.json)}` };
+  const version = await resolveAgentVersion(agentId, patchResp.json);
+  if (!version.ok) return { ok: false, detail: version.detail };
+  const publishResp = await publishRetellAgentVersion(agentId, version.version);
+  if (!publishResp.ok) return { ok: false, detail: `publish-agent-version tuning failed: ${publishResp.detail}` };
   return { ok: true, detail: "Generated Retell caller tuning updated." };
 }
 
@@ -332,12 +419,10 @@ async function createGeneratedRetellAgent(baseAgentId, campaign) {
   const agentId = agentResp.json.agent_id || agentResp.json.agentId || agentResp.json.id;
   if (!agentId) return { ok: false, llmId, detail: "create-agent succeeded but did not return agent_id." };
 
-  const publishResp = await httpJson(`https://api.retellai.com/publish-agent/${encodeURIComponent(agentId)}`, {
-    headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` },
-    body: {},
-    timeoutMs: 10000
-  });
-  if (!publishResp.ok) return { ok: false, llmId, agentId, detail: `publish-agent failed: ${failureDetail(publishResp.json)}` };
+  const version = await resolveAgentVersion(agentId, agentResp.json);
+  if (!version.ok) return { ok: false, llmId, agentId, detail: version.detail };
+  const publishResp = await publishRetellAgentVersion(agentId, version.version);
+  if (!publishResp.ok) return { ok: false, llmId, agentId, detail: `publish-agent-version failed: ${publishResp.detail}` };
   return {
     ok: true,
     llmId,
@@ -561,17 +646,27 @@ async function startAiCall(context, selectedAgentId) {
   if (agentId) payload.override_agent_id = agentId;
 
   // Voicemail drop: when Retell detects a machine, leave a short message
-  // and hang up instead of letting the AI agent talk to dead air at
-  // ~$0.07/min. Per-campaign override > env default.
+  // instead of talking to dead air. v2 create-phone-call has no top-level
+  // voicemail field. The per-call override is
+  // agent_override.agent.voicemail_option. Per-campaign message > env default.
   const vmCampaign = String((context.campaign && context.campaign.voicemailMessage) || "").trim();
   const vmEnv = String(process.env.RETELL_VOICEMAIL_MESSAGE || "").trim();
   const vmTemplate = vmCampaign || vmEnv;
   if (vmTemplate) {
-    payload.voicemail_message = String(vmTemplate)
-      .replaceAll("{{lead.name}}", context.lead.name || "there")
-      .replaceAll("{{lead.company}}", context.lead.company || "")
-      .replaceAll("{{campaign.name}}", context.campaign.name || "")
-      .slice(0, 600);
+    payload.agent_override = {
+      agent: {
+        voicemail_option: {
+          action: {
+            type: "static_text",
+            text: String(vmTemplate)
+              .replaceAll("{{lead.name}}", context.lead.name || "there")
+              .replaceAll("{{lead.company}}", context.lead.company || "")
+              .replaceAll("{{campaign.name}}", context.campaign.name || "")
+              .slice(0, 600)
+          }
+        }
+      }
+    };
   }
   const result = await httpJson("https://api.retellai.com/v2/create-phone-call", {
     headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` },
@@ -644,49 +739,100 @@ async function getAiCall(callId) {
   return result.ok ? { ok: true, call: result.json } : { ok: false, detail: failureDetail(result.json) };
 }
 
+function phoneOutboundAgentIds(item) {
+  const weighted = Array.isArray(item && item.outbound_agents) ? item.outbound_agents : [];
+  const ids = [];
+  for (const agent of weighted) {
+    const id = String((agent && (agent.agent_id || agent.agentId)) || "").trim();
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  const legacy = String((item && (item.outbound_agent_id || item.outboundAgentId)) || "").trim();
+  if (legacy && !ids.includes(legacy)) ids.push(legacy);
+  return ids;
+}
+
+function listedAgentVersion(agent) {
+  const direct = agent.version ?? agent.agent_version ?? agent.published_version;
+  if (direct !== undefined && direct !== null && direct !== "") {
+    const version = Number(direct);
+    if (Number.isFinite(version)) return version;
+  }
+  const tags = agent.tags && typeof agent.tags === "object" ? Object.values(agent.tags) : [];
+  let best = 0;
+  for (const tag of tags) {
+    const version = Number(tag && tag.version);
+    if (Number.isFinite(version) && version > best) best = version;
+  }
+  return best;
+}
+
+function isCallableListedAgent(agent) {
+  if (!agent || typeof agent !== "object") return false;
+  if (agent.is_suspended === true) return false;
+  if (agent.channel && agent.channel !== "voice") return false;
+  // Legacy list rows were versions and carried is_published / published_version.
+  // POST /v2/list-agents returns unique agents and omits both fields.
+  const hasLegacyPublishFlag = Object.prototype.hasOwnProperty.call(agent, "is_published")
+    || Object.prototype.hasOwnProperty.call(agent, "published_version");
+  if (!hasLegacyPublishFlag) return true;
+  return Boolean(agent.is_published || (agent.published_version !== null && agent.published_version !== undefined));
+}
+
 async function listRetellPhoneNumbers() {
   if (!has(process.env.RETELL_API_KEY)) return { numbers: [], mode: "unconfigured", detail: "Add RETELL_API_KEY to load live numbers." };
-  const result = await httpJson("https://api.retellai.com/v2/list-phone-numbers", {
-    method: "GET",
-    headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` }
-  });
-  const source = Array.isArray(result.json.items) ? result.json.items : [];
+  const listed = await retellListAll("/v2/list-phone-numbers");
+  if (!listed.ok) return { numbers: [], mode: "error", detail: failureDetail(listed.json) };
   return {
-    numbers: source.map((item) => ({
-      phoneNumber: item.phone_number,
-      outboundAgentId: item.outbound_agent_id,
-      type: item.phone_number_type
-    })).filter((item) => item.phoneNumber),
-    mode: result.ok ? "live" : "error",
-    detail: result.ok ? "Phone numbers loaded." : failureDetail(result.json)
+    numbers: listed.items.map((item) => {
+      const outboundAgentIds = phoneOutboundAgentIds(item);
+      return {
+        phoneNumber: item.phone_number,
+        outboundAgentId: outboundAgentIds[0] || "",
+        outboundAgentIds,
+        type: item.phone_number_type
+      };
+    }).filter((item) => item.phoneNumber),
+    mode: "live",
+    detail: listed.truncated ? "Phone numbers loaded. Additional pages were not fetched." : "Phone numbers loaded."
   };
 }
+
+const VOICE_AGENT_LIST_BODY = {
+  filter_criteria: {
+    channel: { type: "string", op: "eq", value: "voice" }
+  }
+};
 
 async function listRetellAgents() {
   if (!has(process.env.RETELL_API_KEY)) return { agents: [], mode: "unconfigured", detail: "Add RETELL_API_KEY to load live agents." };
   const phoneNumbers = await listRetellPhoneNumbers();
-  const outboundDefaults = new Set((phoneNumbers.numbers || []).map((item) => item.outboundAgentId).filter(Boolean));
-  const result = await httpJson("https://api.retellai.com/list-agents", {
-    method: "GET",
-    headers: { authorization: `Bearer ${process.env.RETELL_API_KEY}` }
-  });
-  const source = Array.isArray(result.json) ? result.json : result.json.agents || [];
+  const outboundDefaults = new Set((phoneNumbers.numbers || []).flatMap((item) => (
+    Array.isArray(item.outboundAgentIds) && item.outboundAgentIds.length
+      ? item.outboundAgentIds
+      : (item.outboundAgentId ? [item.outboundAgentId] : [])
+  )));
+  const listed = await retellListAll("/v2/list-agents", VOICE_AGENT_LIST_BODY);
+  if (!listed.ok) return { agents: [], mode: "error", detail: failureDetail(listed.json) };
   const byId = new Map();
-  for (const agent of source) {
-    const id = agent.agent_id || agent.agentId || agent.id;
+  for (const agent of listed.items) {
+    if (!isCallableListedAgent(agent)) continue;
+    const id = String(agent.agent_id || agent.agentId || agent.id || "").trim();
     if (!id) continue;
-    const isPublished = Boolean(agent.is_published || (agent.published_version !== null && agent.published_version !== undefined));
-    if (!isPublished) continue;
-    const version = Number(agent.version || agent.agent_version || agent.published_version || 0);
+    const version = listedAgentVersion(agent);
+    const engineType = retellEngineType(agent);
+    const engineKnown = Boolean(engineType);
+    const isPhoneDefault = outboundDefaults.has(id);
     const item = {
       id,
       name: agent.agent_name || agent.name || "Unnamed agent",
-      status: outboundDefaults.has(id) ? "published - phone default" : "published",
+      status: isPhoneDefault ? "published - phone default" : "published",
       version,
-      isPhoneDefault: outboundDefaults.has(id),
-      engineType: retellEngineType(agent) || "unknown",
-      canReceiveGeneratedPrompt: isRetellLlmAgent(agent),
-      generatedPromptMode: isRetellLlmAgent(agent) ? "direct LLM prompt sync" : "auto-generated LLM caller"
+      isPhoneDefault,
+      engineType: engineType || "unknown",
+      canReceiveGeneratedPrompt: engineKnown ? isRetellLlmAgent(agent) : false,
+      generatedPromptMode: engineKnown
+        ? (isRetellLlmAgent(agent) ? "direct LLM prompt sync" : "auto-generated LLM caller")
+        : (isPhoneDefault ? "published - phone default" : "published")
     };
     const existing = byId.get(id);
     if (!existing || item.isPhoneDefault || item.version > existing.version) byId.set(id, item);
@@ -696,11 +842,10 @@ async function listRetellAgents() {
     if (!a.isPhoneDefault && b.isPhoneDefault) return 1;
     return a.name.localeCompare(b.name);
   });
-  return {
-    agents,
-    mode: result.ok ? "live" : "error",
-    detail: result.ok ? `${agents.length} published/callable agents loaded. Draft agents hidden.` : failureDetail(result.json)
-  };
+  const detail = listed.truncated
+    ? `${agents.length} voice agents loaded. Additional pages were not fetched.`
+    : `${agents.length} voice agents loaded.`;
+  return { agents, mode: "live", detail };
 }
 
 module.exports = {
