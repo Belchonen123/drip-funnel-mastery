@@ -646,21 +646,25 @@ async function startAiCall(context, selectedAgentId) {
   if (agentId) payload.override_agent_id = agentId;
 
   // Voicemail drop: when Retell detects a machine, leave a short message
-  // instead of talking to dead air. v2 create-phone-call takes
-  // voicemail_option.action, not the removed voicemail_message field.
-  // Per-campaign override > env default.
+  // instead of talking to dead air. v2 create-phone-call has no top-level
+  // voicemail field. The per-call override is
+  // agent_override.agent.voicemail_option. Per-campaign message > env default.
   const vmCampaign = String((context.campaign && context.campaign.voicemailMessage) || "").trim();
   const vmEnv = String(process.env.RETELL_VOICEMAIL_MESSAGE || "").trim();
   const vmTemplate = vmCampaign || vmEnv;
   if (vmTemplate) {
-    payload.voicemail_option = {
-      action: {
-        type: "static_text",
-        text: String(vmTemplate)
-          .replaceAll("{{lead.name}}", context.lead.name || "there")
-          .replaceAll("{{lead.company}}", context.lead.company || "")
-          .replaceAll("{{campaign.name}}", context.campaign.name || "")
-          .slice(0, 600)
+    payload.agent_override = {
+      agent: {
+        voicemail_option: {
+          action: {
+            type: "static_text",
+            text: String(vmTemplate)
+              .replaceAll("{{lead.name}}", context.lead.name || "there")
+              .replaceAll("{{lead.company}}", context.lead.company || "")
+              .replaceAll("{{campaign.name}}", context.campaign.name || "")
+              .slice(0, 600)
+          }
+        }
       }
     };
   }

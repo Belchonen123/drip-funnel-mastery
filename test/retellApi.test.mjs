@@ -308,8 +308,13 @@ describe("Retell list and publish calls", () => {
     }, "agent_base");
     expect(result.status).toBe("started");
     expect(calls[0].body.voicemail_message).toBeUndefined();
-    expect(calls[0].body.voicemail_option).toEqual({
-      action: { type: "static_text", text: "Hi Ada from Launch" }
+    expect(calls[0].body.voicemail_option).toBeUndefined();
+    expect(calls[0].body.agent_override).toEqual({
+      agent: {
+        voicemail_option: {
+          action: { type: "static_text", text: "Hi Ada from Launch" }
+        }
+      }
     });
     expect(calls[0].body.override_agent_id).toBe("agent_base");
     expect(calls[0].body.from_number).toBe("+14155550100");
