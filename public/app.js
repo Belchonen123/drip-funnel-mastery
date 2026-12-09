@@ -2462,12 +2462,10 @@ async function api(path, options = {}) {
     const text = await response.text();
     const json = text ? JSON.parse(text) : {};
     if (response.status === 401 && !skipAuthPrompt) {
+      // Signed-out or expired session: go back to the sign-in page.
       sessionStorage.removeItem(ADMIN_TOKEN_KEY);
-      const nextToken = await promptAdminToken();
-      if (nextToken) {
-        sessionStorage.setItem(ADMIN_TOKEN_KEY, nextToken);
-        return api(path, { ...options, skipAuthPrompt: true });
-      }
+      window.location.assign("/login");
+      throw new Error("Please sign in again.");
     }
     if (!response.ok) throw new Error(json.error || "Request failed.");
     return json;
@@ -2479,14 +2477,16 @@ async function api(path, options = {}) {
   }
 }
 
-function promptAdminToken() {
-  return dialog({
-    title: "Admin token needed",
-    message: "This action reads or changes protected CRM data. Enter the admin API token for this Vercel app.",
-    input: { type: "password", label: "Admin API token", placeholder: "Bearer token" },
-    confirmLabel: "Unlock"
-  });
+async function signOut() {
+  try {
+    await fetch("/api/auth/logout", { method: "POST" });
+  } finally {
+    sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+    window.location.assign("/login");
+  }
 }
+
+document.getElementById("signOutButton")?.addEventListener("click", signOut);
 
 async function refreshCrm(options = {}) {
   const skipAuthPrompt = Boolean(options.skipAuthPrompt);
