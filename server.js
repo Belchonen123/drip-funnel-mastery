@@ -48,18 +48,20 @@ let convexClient = null;
 let convexApi = null;
 let lastQueueTick = { ranAt: null, processed: 0, syncedCalls: 0, error: "" };
 let queueTickRunning = false;
+// When API_AUTH_TOKEN is set, everything except these paths needs a signed-in
+// session (cookie from /login) or an `Authorization: Bearer` header.
 const PUBLIC_API_PATHS = new Set([
   "/api/health",
   "/api/retell-webhook",
   "/api/sms-webhook/twilio",
   "/api/sms-webhook/telnyx",
   "/api/email-webhook/sendgrid",
-  "/api/events"
+  "/api/auth/login",
+  "/api/auth/logout"
 ]);
-const PUBLIC_API_ROUTES = new Set([
-  "POST /api/campaigns/preview",
-  "POST /api/campaigns/step-generate"
-]);
+const PUBLIC_API_ROUTES = new Set([]);
+const SESSION_COOKIE = "dfm_session";
+const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
 loadEnv();
 // On serverless platforms (ex: Vercel), the code filesystem can be read-only.
@@ -645,11 +647,133 @@ function timingSafeEqualStr(a, b) {
   return crypto.timingSafeEqual(ab, bb);
 }
 
+function authToken() {
+  return String(process.env.API_AUTH_TOKEN || "").trim();
+}
+
+// The cookie never holds the token itself, only an HMAC derived from it, so
+// changing API_AUTH_TOKEN signs every browser out.
+function sessionValue(token) {
+  return crypto.createHmac("sha256", token).update("dfm-console-session-v1").digest("hex");
+}
+
+function parseCookies(req) {
+  const out = {};
+  for (const part of String(req.headers.cookie || "").split(";")) {
+    const index = part.indexOf("=");
+    if (index < 0) continue;
+    const key = part.slice(0, index).trim();
+    if (key) out[key] = decodeURIComponent(part.slice(index + 1).trim());
+  }
+  return out;
+}
+
+function hasValidSession(req) {
+  const token = authToken();
+  if (!token) return true;
+  const cookie = parseCookies(req)[SESSION_COOKIE];
+  return Boolean(cookie) && timingSafeEqualStr(cookie, sessionValue(token));
+}
+
+function isHttps(req) {
+  return Boolean(process.env.VERCEL) || String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim() === "https";
+}
+
+function sessionCookie(req, value, maxAge) {
+  const parts = [`${SESSION_COOKIE}=${value}`, "Path=/", "HttpOnly", "SameSite=Strict", `Max-Age=${maxAge}`];
+  if (isHttps(req)) parts.push("Secure");
+  return parts.join("; ");
+}
+
+async function handleLogin(req, res) {
+  const token = authToken();
+  if (!token) return json(res, 200, { ok: true, authRequired: false });
+  const payload = await body(req);
+  const provided = String((payload && payload.token) || "").trim();
+  if (!provided || !timingSafeEqualStr(provided, token)) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return json(res, 401, { error: "That sign-in key is not right." });
+  }
+  res.setHeader("set-cookie", sessionCookie(req, sessionValue(token), SESSION_MAX_AGE_SECONDS));
+  return json(res, 200, { ok: true });
+}
+
+function handleLogout(req, res) {
+  res.setHeader("set-cookie", sessionCookie(req, "", 0));
+  return json(res, 200, { ok: true });
+}
+
+const LOGIN_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Sign in - Drip Funnel</title>
+<style>
+  :root { color-scheme: light dark; font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f4f5fb; color: #151827; }
+  form { width: min(360px, calc(100vw - 48px)); background: #fff; border: 1px solid #e3e5f0; border-radius: 14px; padding: 28px; box-shadow: 0 12px 32px rgba(21, 24, 39, 0.08); }
+  .mark { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: #4f46e5; color: #fff; font-weight: 700; }
+  h1 { font-size: 20px; margin: 16px 0 4px; }
+  p { margin: 0 0 20px; color: #5b6075; font-size: 14px; }
+  label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+  input { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #cfd3e3; border-radius: 8px; font: inherit; }
+  button { margin-top: 16px; width: 100%; padding: 11px; border: 0; border-radius: 8px; background: #4f46e5; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: 0.6; cursor: wait; }
+  .error { min-height: 18px; margin: 10px 0 0; color: #b42318; font-size: 13px; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #0f1120; color: #eef0fa; }
+    form { background: #171a2e; border-color: #2a2e48; box-shadow: none; }
+    p { color: #a3a8c3; }
+    input { background: #0f1120; color: #eef0fa; border-color: #33385a; }
+  }
+</style>
+</head>
+<body>
+<form id="login" autocomplete="on">
+  <span class="mark" aria-hidden="true">DF</span>
+  <h1>Drip Funnel</h1>
+  <p>Sign in to open the operator console.</p>
+  <label for="token">Sign-in key</label>
+  <input id="token" name="password" type="password" autocomplete="current-password" required autofocus>
+  <button type="submit" id="submit">Sign in</button>
+  <p class="error" id="error" role="alert"></p>
+</form>
+<script>
+  const form = document.getElementById("login");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = document.getElementById("submit");
+    const error = document.getElementById("error");
+    button.disabled = true;
+    error.textContent = "";
+    try {
+      const response = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token: document.getElementById("token").value })
+      });
+      if (response.ok) { window.location.replace("/"); return; }
+      const data = await response.json().catch(() => ({}));
+      error.textContent = data.error || "Sign-in failed.";
+    } catch {
+      error.textContent = "Could not reach the server. Try again.";
+    } finally {
+      button.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>
+`;
+
 function checkApiAuth(req, url) {
-  const token = String(process.env.API_AUTH_TOKEN || "").trim();
+  const token = authToken();
   if (!token) return true; // auth disabled when no token configured
   if (PUBLIC_API_PATHS.has(url.pathname)) return true;
   if (PUBLIC_API_ROUTES.has(`${req.method} ${url.pathname}`)) return true;
+  if (hasValidSession(req)) return true;
   const header = String(req.headers["authorization"] || "");
   const match = header.match(/^Bearer\s+(.+)$/i);
   if (!match) return false;
@@ -1630,6 +1754,12 @@ async function importCsvLeads(csvText) {
 }
 
 async function handleApi(req, res, url) {
+  if (req.method === "POST" && url.pathname === "/api/auth/login") {
+    return handleLogin(req, res);
+  }
+  if (req.method === "POST" && url.pathname === "/api/auth/logout") {
+    return handleLogout(req, res);
+  }
   if (req.method === "GET" && url.pathname === "/api/events") {
     return sse.attach(res, req);
   }
@@ -2280,6 +2410,19 @@ async function handler(req, res) {
       if (!checkApiAuth(req, url)) return json(res, 401, { error: "Unauthorized" });
       return await handleApi(req, res, url);
     }
+    if (url.pathname === "/login" || url.pathname === "/login.html") {
+      if (authToken() && hasValidSession(req)) {
+        res.writeHead(302, { location: "/", "cache-control": "no-store" });
+        return res.end();
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      return res.end(LOGIN_PAGE);
+    }
+    if (!hasValidSession(req)) {
+      res.writeHead(302, { location: "/login", "cache-control": "no-store" });
+      return res.end();
+    }
+    res.setHeader("cache-control", "no-store");
     await serveStatic(req, res, url);
   } catch (error) {
     json(res, error.statusCode || 500, { error: error.message || "Server error" });
